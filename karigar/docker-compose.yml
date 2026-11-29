@@ -1,0 +1,15 @@
+services:
+  app:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: "3000"
+      # Optional. The app starts and shows its main screen without any key.
+      WISPR_API_KEY: ${WISPR_API_KEY:-}
+    volumes:
+      - karigar-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  karigar-data:

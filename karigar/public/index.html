@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Karigar</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header>
+      <h1>Karigar · voice demo</h1>
+      <p>
+        Speak in English, हिन्दी or ਪੰਜਾਬੀ (pick the language chip on each phone). Use Chrome on
+        http://localhost.
+      </p>
+      <span class="mut" id="cfg"></span><button class="b" id="seed">Add sample providers</button
+      ><button class="b" id="rst">Reset</button>
+    </header>
+    <main>
+      <section>
+        <h2>Side 1 · Service provider phone</h2>
+        <div id="pp"></div>
+      </section>
+      <section>
+        <h2>Side 2 · Karigar backend (live)</h2>
+        <div class="c">
+          <div class="stats">
+            <div><b id="kp">0</b>providers</div>
+            <div><b id="kr">0</b>requests</div>
+            <div><b id="km">0</b>matched</div>
+          </div>
+        </div>
+        <div class="c">
+          <h3>Location mapping</h3>
+          <div id="map"></div>
+        </div>
+        <div class="c tbl">
+          <h3>Providers</h3>
+          <table id="tp"></table>
+        </div>
+        <div class="c tbl">
+          <h3>Customer requests</h3>
+          <table id="tr"></table>
+        </div>
+        <div class="c tbl">
+          <h3>Matching: score = 100 − 8 × km + 1.5 × years</h3>
+          <table id="tc"></table>
+        </div>
+        <div class="c">
+          <h3>Event log</h3>
+          <div id="log"></div>
+        </div>
+      </section>
+      <section>
+        <h2>Side 3 · Consumer phone</h2>
+        <div id="cp"></div>
+      </section>
+    </main>
+    <script src="util-nlu.js"></script>
+    <script src="i18n.js"></script>
+    <script src="phone.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>
