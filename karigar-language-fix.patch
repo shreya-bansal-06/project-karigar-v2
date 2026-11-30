@@ -1,0 +1,205 @@
+diff --git a/public/app.js b/public/app.js
+index d7b8bfe..3692998 100644
+--- a/public/app.js
++++ b/public/app.js
+@@ -27,6 +27,15 @@ async function slot(ph, d, k, q, f) {
+   }
+ }
+ 
++// The trade must be one we support, so never save the raw sentence as the service
++async function askTrade(ph, d, q) {
++  for (let i = 0; d.service == null && i < 3; i++) d.service = detect(await ph.ask(q));
++  if (d.service) return;
++  await ph.say(P[ph.lang].noService);
++  ph.end();
++  throw Error("end");
++}
++
+ // ---- Side 1: provider registers by phone call
+ async function provFlow(ph) {
+   const T = P[ph.lang],
+@@ -35,7 +44,7 @@ async function provFlow(ph) {
+   d.service = detect(a);
+   if (/year|yrs|saal|साल|ਸਾਲ|experience|अनुभव|ਤਜਰਬਾ/i.test(a)) d.years = num(a);
+   d.avail = availOf(a);
+-  await slot(ph, d, "service", T.askService, detect);
++  await askTrade(ph, d, T.askService);
+   await slot(ph, d, "name", T.askName, cleanName);
+   await slot(ph, d, "years", T.askYears, num);
+   await slot(ph, d, "loc", T.askLoc, cleanLoc);
+@@ -46,7 +55,7 @@ async function provFlow(ph) {
+     T.askAvail,
+     (a) => availOf(a) || (isNo(a) ? "Not today" : isYes(a) ? "Today" : null),
+   );
+-  const c = await ph.ask(T.pConfirm(d));
++  const c = await ph.ask(T.pConfirm(localize(ph.lang, d)));
+   if (isNo(c) && !isYes(c)) {
+     await ph.say(T.pRetry);
+     return provFlow(ph);
+@@ -65,18 +74,18 @@ async function consFlow(ph) {
+   d.service = detect(a);
+   d.when = availOf(a);
+   d.problem = a.length > 28 ? a : null;
+-  await slot(ph, d, "service", T.askService, detect);
++  await askTrade(ph, d, T.askServiceC);
+   await slot(ph, d, "problem", T.askProblem, (a) => a.trim() || null);
+   await slot(ph, d, "loc", T.askLocC, cleanLoc);
+   await slot(ph, d, "when", T.askWhen, availOf);
+   await slot(ph, d, "name", T.askNameC, cleanName);
+-  const c = await ph.ask(T.cConfirm(d));
++  const c = await ph.ask(T.cConfirm(localize(ph.lang, d)));
+   if (isNo(c) && !isYes(c)) {
+     await ph.say(T.pRetry);
+     return consFlow(ph);
+   }
+   try {
+-    await ph.say(T.cSaved(d));
++    await ph.say(T.cSaved(localize(ph.lang, d)));
+     await sleep(900);
+   } finally {
+     ph.end();
+@@ -97,7 +106,7 @@ async function onIncoming({ providerId, request: r }) {
+   else {
+     try {
+       const T = P[p.lang],
+-        a = await PP.ask(T.ring(p, r));
++        a = await PP.ask(T.ring(p, localize(p.lang, r)));
+       ok = isYes(a) && !isNo(a);
+       await PP.say(ok ? T.pThanks : T.pDecl);
+     } catch (e) {
+@@ -123,10 +132,11 @@ async function notifyConsumer(r, textFn, smsText) {
+ const onConfirmed = ({ request: r, provider: p }) =>
+   notifyConsumer(
+     r,
+-    () => P[r.lang].cCall(p, r),
++    () => P[r.lang].cCall(p, localize(r.lang, r)),
+     `Confirmed! ${r.service} ${p.name} (${p.phone}) will reach ${r.loc} ${r.when}. Ref ${r.id}.`,
+   );
+-const onUnmatched = ({ request: r }) => notifyConsumer(r, () => P[r.lang].noProv(r));
++const onUnmatched = ({ request: r }) =>
++  notifyConsumer(r, () => P[r.lang].noProv(localize(r.lang, r)));
+ const es = new EventSource("/api/events");
+ es.onmessage = (e) => {
+   const m = JSON.parse(e.data);
+diff --git a/public/i18n.js b/public/i18n.js
+index 1015720..2185a99 100644
+--- a/public/i18n.js
++++ b/public/i18n.js
+@@ -4,7 +4,10 @@ const P = {
+   en: {
+     pGreet:
+       "Welcome to Karigar. I will register you for work. What kind of work do you do? For example plumber or electrician.",
+-    askService: "Sorry, which work do you do? Plumber, electrician, carpenter or mechanic?",
++    askService: "Sorry, which work do you do? Plumber, electrician, carpenter, mechanic or painter?",
++    askServiceC:
++      "Sorry, which service do you need? Plumber, electrician, carpenter, mechanic or painter?",
++    noService: "Sorry, I could not understand the type of work. Please call again.",
+     again: "Sorry, I did not catch that. Please say it once more.",
+     askName: "Nice. What is your name?",
+     askYears: "How many years of experience do you have?",
+@@ -35,7 +38,10 @@ const P = {
+   },
+   hi: {
+     pGreet: "कारीगर में आपका स्वागत है। आप कौन सा काम करते हैं? जैसे प्लंबर या इलेक्ट्रीशियन।",
+-    askService: "माफ़ कीजिए, आप कौन सा काम करते हैं? प्लंबर, इलेक्ट्रीशियन, कारपेंटर या मैकेनिक?",
++    askService: "माफ़ कीजिए, आप कौन सा काम करते हैं? प्लंबर, इलेक्ट्रीशियन, कारपेंटर, मैकेनिक या पेंटर?",
++    askServiceC:
++      "माफ़ कीजिए, आपको किस कारीगर की ज़रूरत है? प्लंबर, इलेक्ट्रीशियन, कारपेंटर, मैकेनिक या पेंटर?",
++    noService: "माफ़ कीजिए, काम का प्रकार समझ नहीं आया। कृपया दोबारा कॉल करें।",
+     again: "माफ़ कीजिए, समझ नहीं आया। कृपया एक बार फिर बोलिए।",
+     askName: "आपका नाम क्या है?",
+     askYears: "आपको कितने साल का अनुभव है?",
+@@ -64,7 +70,10 @@ const P = {
+   },
+   pa: {
+     pGreet: "ਕਾਰੀਗਰ ਵਿੱਚ ਤੁਹਾਡਾ ਸੁਆਗਤ ਹੈ। ਤੁਸੀਂ ਕਿਹੜਾ ਕੰਮ ਕਰਦੇ ਹੋ? ਜਿਵੇਂ ਪਲੰਬਰ ਜਾਂ ਇਲੈਕਟ੍ਰੀਸ਼ਨ।",
+-    askService: "ਮਾਫ਼ ਕਰਨਾ, ਤੁਸੀਂ ਕਿਹੜਾ ਕੰਮ ਕਰਦੇ ਹੋ? ਪਲੰਬਰ, ਇਲੈਕਟ੍ਰੀਸ਼ਨ, ਤਰਖਾਣ ਜਾਂ ਮਕੈਨਿਕ?",
++    askService: "ਮਾਫ਼ ਕਰਨਾ, ਤੁਸੀਂ ਕਿਹੜਾ ਕੰਮ ਕਰਦੇ ਹੋ? ਪਲੰਬਰ, ਇਲੈਕਟ੍ਰੀਸ਼ਨ, ਤਰਖਾਣ, ਮਕੈਨਿਕ ਜਾਂ ਪੇਂਟਰ?",
++    askServiceC:
++      "ਮਾਫ਼ ਕਰਨਾ, ਤੁਹਾਨੂੰ ਕਿਹੜੇ ਕਾਰੀਗਰ ਦੀ ਲੋੜ ਹੈ? ਪਲੰਬਰ, ਇਲੈਕਟ੍ਰੀਸ਼ਨ, ਤਰਖਾਣ, ਮਕੈਨਿਕ ਜਾਂ ਪੇਂਟਰ?",
++    noService: "ਮਾਫ਼ ਕਰਨਾ, ਕੰਮ ਦੀ ਕਿਸਮ ਸਮਝ ਨਹੀਂ ਆਈ। ਕਿਰਪਾ ਕਰਕੇ ਦੁਬਾਰਾ ਕਾਲ ਕਰੋ।",
+     again: "ਮਾਫ਼ ਕਰਨਾ, ਸਮਝ ਨਹੀਂ ਆਇਆ। ਕਿਰਪਾ ਕਰਕੇ ਇੱਕ ਵਾਰ ਫਿਰ ਦੱਸੋ।",
+     askName: "ਤੁਹਾਡਾ ਨਾਮ ਕੀ ਹੈ?",
+     askYears: "ਤੁਹਾਨੂੰ ਕਿੰਨੇ ਸਾਲ ਦਾ ਤਜਰਬਾ ਹੈ?",
+@@ -92,3 +101,34 @@ const P = {
+       `ਮਾਫ਼ ਕਰਨਾ ${r.name}, ਹੁਣ ਕੋਈ ${r.service} ਉਪਲਬਧ ਨਹੀਂ ਹੈ। ਕਿਰਪਾ ਕਰਕੇ ਥੋੜ੍ਹੀ ਦੇਰ ਬਾਅਦ ਕੋਸ਼ਿਸ਼ ਕਰੋ।`,
+   },
+ };
++
++// Stored values stay in English (the server matches on them); translate only what the agent speaks
++const WORDS = {
++  hi: {
++    plumber: "प्लंबर",
++    electrician: "इलेक्ट्रीशियन",
++    carpenter: "कारपेंटर",
++    mechanic: "मैकेनिक",
++    painter: "पेंटर",
++    Now: "अभी",
++    Today: "आज",
++    Tomorrow: "कल",
++    "Not today": "आज नहीं",
++  },
++  pa: {
++    plumber: "ਪਲੰਬਰ",
++    electrician: "ਇਲੈਕਟ੍ਰੀਸ਼ਨ",
++    carpenter: "ਤਰਖਾਣ",
++    mechanic: "ਮਕੈਨਿਕ",
++    painter: "ਪੇਂਟਰ",
++    Now: "ਹੁਣੇ",
++    Today: "ਅੱਜ",
++    Tomorrow: "ਕੱਲ੍ਹ",
++    "Not today": "ਅੱਜ ਨਹੀਂ",
++  },
++};
++const localize = (lang, d) => {
++  const out = { ...d };
++  for (const k of ["service", "avail", "when"]) out[k] = WORDS[lang]?.[d[k]] || d[k];
++  return out;
++};
+diff --git a/public/util-nlu.js b/public/util-nlu.js
+index bc6299f..8d3688d 100644
+--- a/public/util-nlu.js
++++ b/public/util-nlu.js
+@@ -6,16 +6,34 @@ const $ = (s) => document.querySelector(s),
+       (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c],
+     ),
+   sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+-const SV = {
+-  plumber: "plumb|प्लंब|प्लम्ब|ਪਲੰਬ|नलसाज|pipe|leak|नल|ਨਲਕਾ",
+-  electrician: "electric|इलेक्ट|बिजली|ਇਲੈਕਟ|ਬਿਜਲੀ|bijli|wiring|switch",
+-  carpenter: "carpent|बढ़ई|बढ़ाई|बढई|ਤਰਖਾਣ|furniture",
+-  mechanic: "mechanic|मैकेनिक|ਮਕੈਨਿਕ|garage|bike|scooter",
+-  painter: "paint|पेंट|ਪੇਂਟ",
++// Speech-to-text spells the same word in different ways, so normalise before matching
++const norm = (t) =>
++  t
++    .toLowerCase()
++    .normalize("NFD")
++    .replace(/[\u093c\u0a3c\u200c\u200d]/g, "") // nukta, zero-width joiners
++    .replace(/\u0901/g, "\u0902") // Hindi chandrabindu -> bindi
++    .replace(/\u0a70/g, "\u0a02"); // Punjabi tippi -> bindi
++// Order matters: carpenter must come before painter, because "कारपेंटर" contains "पेंट"
++const TRADES = {
++  plumber: "plumb|प्लंब|प्लम्ब|ਪਲੰਬ|नलसाज",
++  electrician: "electric|इलेक्ट|ਇਲੈਕਟ",
++  carpenter:
++    "carpent|carpant|carpaint|karpent|car penter|barhai|badhai|tarkhan|कारपेंट|कार्पेंट|कारपेन्ट|कार्पेन्ट|कारपैंट|कार्पैंट|बढ़ई|बढ़ाई|ਕਾਰਪੇਂਟ|ਕਾਰਪੈਂਟ|ਕਾਰਪੇਨ੍ਟ|ਤਰਖਾਣ|ਤਰਖਾਨ|ਬਢ਼ਈ",
++  mechanic: "mechanic|mekanik|मैकेनिक|मकैनिक|मेकैनिक|मेकेनिक|ਮਕੈਨਿਕ|ਮਕੈਨਕ",
++  painter: "paint|पेंट|पेन्ट|ਪੇਂਟ",
++};
++// Used only when no trade name was spoken
++const PROBLEMS = {
++  plumber: "pipe|leak|नल|ਨਲਕਾ",
++  electrician: "बिजली|ਬਿਜਲੀ|bijli|wiring|switch",
++  carpenter: "furniture|wood work|lakdi|lakkad|फर्नीचर|लकड़ी|ਫਰਨੀਚਰ|ਲੱਕੜ",
++  mechanic: "garage|bike|scooter",
+ };
+ const detect = (t) => {
+-  t = t.toLowerCase();
+-  for (const k in SV) if (SV[k].split("|").some((w) => t.includes(w))) return k;
++  const s = norm(t);
++  for (const list of [TRADES, PROBLEMS])
++    for (const k in list) if (list[k].split("|").some((w) => s.includes(norm(w)))) return k;
+   return null;
+ };
+ const tok = (t) => t.toLowerCase().split(/[\s,.!?।]+/),

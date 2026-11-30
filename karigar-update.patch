@@ -1,0 +1,638 @@
+diff --git a/.env.example b/.env.example
+index f6fa239..e0bcb9d 100644
+--- a/.env.example
++++ b/.env.example
+@@ -2,3 +2,7 @@
+ PORT=3000
+ # Optional: cloud speech-to-text (not required; the browser speech API is used by default)
+ WISPR_API_KEY=your_key_here
++# Google Maps Geocoding API key, used for 8 km matching. Leave empty to use the demo areas only.
++GOOGLE_MAPS_API_KEY=
++# City added to every spoken area before looking it up
++SERVICE_CITY=Ludhiana, Punjab, India
+diff --git a/docker-compose.yml b/docker-compose.yml
+index 1712857..50c081b 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -7,6 +7,8 @@ services:
+       PORT: "3000"
+       # Optional. The app starts and shows its main screen without any key.
+       WISPR_API_KEY: ${WISPR_API_KEY:-}
++      GOOGLE_MAPS_API_KEY: "IzaSyBtzBiV8q7alU4kvtS0OfzuM_1LLLeVJIw"
++      SERVICE_CITY: ${SERVICE_CITY:-Ludhiana, Punjab, India}
+     volumes:
+       - karigar-data:/app/data
+     restart: unless-stopped
+diff --git a/public/app.js b/public/app.js
+index 3692998..8dc3989 100644
+--- a/public/app.js
++++ b/public/app.js
+@@ -27,13 +27,37 @@ async function slot(ph, d, k, q, f) {
+   }
+ }
+ 
++// End the call politely when a required answer cannot be understood
++async function giveUp(ph, message) {
++  await ph.say(message);
++  ph.end();
++  throw Error("end");
++}
++
+ // The trade must be one we support, so never save the raw sentence as the service
+ async function askTrade(ph, d, q) {
+   for (let i = 0; d.service == null && i < 3; i++) d.service = detect(await ph.ask(q));
+-  if (d.service) return;
+-  await ph.say(P[ph.lang].noService);
+-  ph.end();
+-  throw Error("end");
++  if (!d.service) await giveUp(ph, P[ph.lang].noService);
++}
++
++// Accept an area only if the server can place it on the map
++async function askLoc(ph, d, q) {
++  for (let i = 0; i < 3; i++) {
++    const loc = cleanLoc(await ph.ask(i ? P[ph.lang].badLoc : q));
++    if (loc && (await api("/api/geocode?q=" + encodeURIComponent(loc))).found) return (d.loc = loc);
++  }
++  await giveUp(ph, P[ph.lang].noLoc);
++}
++
++// Phone number first, then a separate permission question: anything but a clear yes means no
++async function askPhone(ph, d, shareQuestion) {
++  const T = P[ph.lang];
++  for (let i = 0; !d.phone && i < 3; i++)
++    d.phone = parsePhone(await ph.ask(i ? T.badPhone : T.askPhone));
++  if (!d.phone) await giveUp(ph, T.noPhone);
++  let a = await ph.ask(shareQuestion);
++  if (!isYes(a) && !isNo(a)) a = await ph.ask(`${T.again} ${shareQuestion}`);
++  d.sharePhone = isYes(a) && !isNo(a);
+ }
+ 
+ // ---- Side 1: provider registers by phone call
+@@ -47,7 +71,8 @@ async function provFlow(ph) {
+   await askTrade(ph, d, T.askService);
+   await slot(ph, d, "name", T.askName, cleanName);
+   await slot(ph, d, "years", T.askYears, num);
+-  await slot(ph, d, "loc", T.askLoc, cleanLoc);
++  await askLoc(ph, d, T.askLoc);
++  await askPhone(ph, d, T.pShare);
+   await slot(
+     ph,
+     d,
+@@ -55,12 +80,12 @@ async function provFlow(ph) {
+     T.askAvail,
+     (a) => availOf(a) || (isNo(a) ? "Not today" : isYes(a) ? "Today" : null),
+   );
+-  const c = await ph.ask(T.pConfirm(localize(ph.lang, d)));
++  const c = await ph.ask(`${T.pPhone(d)} ${T.pConfirm(localize(ph.lang, d))}`);
+   if (isNo(c) && !isYes(c)) {
+     await ph.say(T.pRetry);
+     return provFlow(ph);
+   }
+-  await api("/api/providers", { ...d, lang: ph.lang, phone: fakePhone() });
++  await api("/api/providers", { ...d, lang: ph.lang });
+   await ph.say(T.pSaved);
+   await sleep(900);
+   ph.end();
+@@ -76,10 +101,11 @@ async function consFlow(ph) {
+   d.problem = a.length > 28 ? a : null;
+   await askTrade(ph, d, T.askServiceC);
+   await slot(ph, d, "problem", T.askProblem, (a) => a.trim() || null);
+-  await slot(ph, d, "loc", T.askLocC, cleanLoc);
++  await askLoc(ph, d, T.askLocC);
+   await slot(ph, d, "when", T.askWhen, availOf);
+   await slot(ph, d, "name", T.askNameC, cleanName);
+-  const c = await ph.ask(T.cConfirm(localize(ph.lang, d)));
++  await askPhone(ph, d, T.cShare);
++  const c = await ph.ask(`${T.cPhone(d)} ${T.cConfirm(localize(ph.lang, d))}`);
+   if (isNo(c) && !isYes(c)) {
+     await ph.say(T.pRetry);
+     return consFlow(ph);
+@@ -89,7 +115,7 @@ async function consFlow(ph) {
+     await sleep(900);
+   } finally {
+     ph.end();
+-    await api("/api/requests", { ...d, lang: ph.lang, phone: fakePhone() });
++    await api("/api/requests", { ...d, lang: ph.lang });
+   }
+ }
+ 
+@@ -115,7 +141,8 @@ async function onIncoming({ providerId, request: r }) {
+     await sleep(700);
+     PP.end();
+   }
+-  if (ok) PP.sms(`Job ${r.id}: ${r.name} (${r.phone}) at ${r.loc}. ${r.problem}`);
++  if (ok)
++    PP.sms(`Job ${r.id}: ${r.name}${r.phone ? ` (${r.phone})` : ""} at ${r.loc}. ${r.problem}`);
+   await api(`/api/requests/${r.id}/respond`, { providerId: p.id, accepted: ok, reason });
+ }
+ async function notifyConsumer(r, textFn, smsText) {
+@@ -133,7 +160,7 @@ const onConfirmed = ({ request: r, provider: p }) =>
+   notifyConsumer(
+     r,
+     () => P[r.lang].cCall(p, localize(r.lang, r)),
+-    `Confirmed! ${r.service} ${p.name} (${p.phone}) will reach ${r.loc} ${r.when}. Ref ${r.id}.`,
++    `Confirmed! ${r.service} ${p.name}${p.phone ? ` (${p.phone})` : ""} will reach ${r.loc} ${r.when}. Ref ${r.id}.`,
+   );
+ const onUnmatched = ({ request: r }) =>
+   notifyConsumer(r, () => P[r.lang].noProv(localize(r.lang, r)));
+@@ -181,7 +208,7 @@ function render() {
+       ? cur.candidates
+           .map(
+             (c, i) =>
+-              `<tr class="${c.result == "Accepted" ? "win" : ""}"><td>${esc(c.name)}</td><td>${c.km}${c.known ? "" : " (est.)"}</td><td>${c.score}</td><td>${c.result || (i == cur.cursor ? "Calling now" : "Queued")}</td></tr>`,
++              `<tr class="${c.result == "Accepted" ? "win" : ""}"><td>${esc(c.name)}</td><td>${c.km}</td><td>${c.score}</td><td>${c.result || (i == cur.cursor ? "Calling now" : "Queued")}</td></tr>`,
+           )
+           .join("")
+       : '<tr><td colspan="4" class="mut">Waiting for a request</td></tr>');
+@@ -221,5 +248,7 @@ $("#seed").onclick = () => api("/api/providers/seed", {});
+ $("#rst").onclick = () => api("/api/reset", {}).then(() => location.reload());
+ refresh();
+ api("/api/config").then((c) => {
+-  $("#cfg").textContent = `Cloud STT: ${c.cloudStt} · using ${c.sttInUse}`;
++  const maps = c.googleMaps ? "Google Maps" : "key not set, demo areas only";
++  $("#cfg").textContent = `Cloud STT: ${c.cloudStt} · using ${c.sttInUse} · Maps: ${maps}`;
++  $("#gm").textContent = c.googleMaps ? "Google Maps" : "";
+ });
+diff --git a/public/i18n.js b/public/i18n.js
+index 2185a99..6a918aa 100644
+--- a/public/i18n.js
++++ b/public/i18n.js
+@@ -8,6 +8,17 @@ const P = {
+     askServiceC:
+       "Sorry, which service do you need? Plumber, electrician, carpenter, mechanic or painter?",
+     noService: "Sorry, I could not understand the type of work. Please call again.",
++    askPhone: "What is your 10 digit mobile number?",
++    badPhone: "Sorry, please say all 10 digits of your mobile number again, slowly.",
++    noPhone: "Sorry, I could not get your number. Please call again.",
++    pShare: "May I share your number with the customer? Please say yes or no.",
++    cShare: "May I share your number with the service person? Please say yes or no.",
++    pPhone: (d) =>
++      `Your number is ${spokenPhone(d.phone)}. I will ${d.sharePhone ? "" : "not "}share it with the customer.`,
++    cPhone: (d) =>
++      `Your number is ${spokenPhone(d.phone)}. I will ${d.sharePhone ? "" : "not "}share it with the service person.`,
++    badLoc: "I could not find that area. Please tell me a nearby well known area or landmark.",
++    noLoc: "Sorry, I could not find your location. Please call again.",
+     again: "Sorry, I did not catch that. Please say it once more.",
+     askName: "Nice. What is your name?",
+     askYears: "How many years of experience do you have?",
+@@ -32,9 +43,9 @@ const P = {
+     pThanks: "Thank you. Customer details will be sent to you by message. Goodbye.",
+     pDecl: "Okay, no problem. Goodbye.",
+     cCall: (p, r) =>
+-      `Hello ${r.name}, good news. ${p.name}, your ${r.service}, has confirmed and is coming to ${r.loc}. Phone number ${p.phone}. A confirmation message is also on its way. Thank you for using Karigar.`,
++      `Hello ${r.name}, good news. ${p.name}, your ${r.service}, has confirmed and is coming to ${r.loc}. ${p.phone ? `Phone number ${spokenPhone(p.phone)}. ` : ""}A confirmation message is also on its way. Thank you for using Karigar.`,
+     noProv: (r) =>
+-      `Sorry ${r.name}, no ${r.service} is available right now. Please try again shortly.`,
++      `Sorry ${r.name}, no ${r.service} is available within 8 km right now. Please try again shortly.`,
+   },
+   hi: {
+     pGreet: "कारीगर में आपका स्वागत है। आप कौन सा काम करते हैं? जैसे प्लंबर या इलेक्ट्रीशियन।",
+@@ -42,6 +53,17 @@ const P = {
+     askServiceC:
+       "माफ़ कीजिए, आपको किस कारीगर की ज़रूरत है? प्लंबर, इलेक्ट्रीशियन, कारपेंटर, मैकेनिक या पेंटर?",
+     noService: "माफ़ कीजिए, काम का प्रकार समझ नहीं आया। कृपया दोबारा कॉल करें।",
++    askPhone: "आपका 10 अंकों का मोबाइल नंबर क्या है?",
++    badPhone: "माफ़ कीजिए, अपने मोबाइल नंबर के सभी 10 अंक धीरे-धीरे फिर से बोलिए।",
++    noPhone: "माफ़ कीजिए, आपका नंबर समझ नहीं आया। कृपया दोबारा कॉल करें।",
++    pShare: "क्या मैं आपका नंबर ग्राहक के साथ साझा कर सकता हूँ? हाँ या ना बोलिए।",
++    cShare: "क्या मैं आपका नंबर कारीगर के साथ साझा कर सकता हूँ? हाँ या ना बोलिए।",
++    pPhone: (d) =>
++      `आपका नंबर ${spokenPhone(d.phone)} है। मैं इसे ग्राहक के साथ साझा ${d.sharePhone ? "करूँगा" : "नहीं करूँगा"}।`,
++    cPhone: (d) =>
++      `आपका नंबर ${spokenPhone(d.phone)} है। मैं इसे कारीगर के साथ साझा ${d.sharePhone ? "करूँगा" : "नहीं करूँगा"}।`,
++    badLoc: "यह इलाका नहीं मिला। कृपया पास का कोई जाना-पहचाना इलाका या निशान बताइए।",
++    noLoc: "माफ़ कीजिए, आपकी जगह नहीं मिल पाई। कृपया दोबारा कॉल करें।",
+     again: "माफ़ कीजिए, समझ नहीं आया। कृपया एक बार फिर बोलिए।",
+     askName: "आपका नाम क्या है?",
+     askYears: "आपको कितने साल का अनुभव है?",
+@@ -64,9 +86,9 @@ const P = {
+     pThanks: "धन्यवाद। ग्राहक की जानकारी आपको मैसेज से मिल जाएगी।",
+     pDecl: "ठीक है, कोई बात नहीं। धन्यवाद।",
+     cCall: (p, r) =>
+-      `नमस्ते ${r.name}, अच्छी खबर है। ${p.name} आपके ${r.service} के रूप में पक्के हो गए हैं और ${r.loc} आ रहे हैं। उनका नंबर ${p.phone} है। पुष्टि का मैसेज भी भेजा जा रहा है। धन्यवाद।`,
++      `नमस्ते ${r.name}, अच्छी खबर है। ${p.name} आपके ${r.service} के रूप में पक्के हो गए हैं और ${r.loc} आ रहे हैं। ${p.phone ? `उनका नंबर ${spokenPhone(p.phone)} है। ` : ""}पुष्टि का मैसेज भी भेजा जा रहा है। धन्यवाद।`,
+     noProv: (r) =>
+-      `माफ़ कीजिए ${r.name}, अभी कोई ${r.service} उपलब्ध नहीं है। कृपया थोड़ी देर में फिर कोशिश करें।`,
++      `माफ़ कीजिए ${r.name}, अभी 8 किलोमीटर के अंदर कोई ${r.service} उपलब्ध नहीं है। कृपया थोड़ी देर में फिर कोशिश करें।`,
+   },
+   pa: {
+     pGreet: "ਕਾਰੀਗਰ ਵਿੱਚ ਤੁਹਾਡਾ ਸੁਆਗਤ ਹੈ। ਤੁਸੀਂ ਕਿਹੜਾ ਕੰਮ ਕਰਦੇ ਹੋ? ਜਿਵੇਂ ਪਲੰਬਰ ਜਾਂ ਇਲੈਕਟ੍ਰੀਸ਼ਨ।",
+@@ -74,6 +96,17 @@ const P = {
+     askServiceC:
+       "ਮਾਫ਼ ਕਰਨਾ, ਤੁਹਾਨੂੰ ਕਿਹੜੇ ਕਾਰੀਗਰ ਦੀ ਲੋੜ ਹੈ? ਪਲੰਬਰ, ਇਲੈਕਟ੍ਰੀਸ਼ਨ, ਤਰਖਾਣ, ਮਕੈਨਿਕ ਜਾਂ ਪੇਂਟਰ?",
+     noService: "ਮਾਫ਼ ਕਰਨਾ, ਕੰਮ ਦੀ ਕਿਸਮ ਸਮਝ ਨਹੀਂ ਆਈ। ਕਿਰਪਾ ਕਰਕੇ ਦੁਬਾਰਾ ਕਾਲ ਕਰੋ।",
++    askPhone: "ਤੁਹਾਡਾ 10 ਅੰਕਾਂ ਵਾਲਾ ਮੋਬਾਈਲ ਨੰਬਰ ਕੀ ਹੈ?",
++    badPhone: "ਮਾਫ਼ ਕਰਨਾ, ਆਪਣੇ ਮੋਬਾਈਲ ਨੰਬਰ ਦੇ ਸਾਰੇ 10 ਅੰਕ ਹੌਲੀ-ਹੌਲੀ ਦੁਬਾਰਾ ਦੱਸੋ।",
++    noPhone: "ਮਾਫ਼ ਕਰਨਾ, ਤੁਹਾਡਾ ਨੰਬਰ ਸਮਝ ਨਹੀਂ ਆਇਆ। ਕਿਰਪਾ ਕਰਕੇ ਦੁਬਾਰਾ ਕਾਲ ਕਰੋ।",
++    pShare: "ਕੀ ਮੈਂ ਤੁਹਾਡਾ ਨੰਬਰ ਗਾਹਕ ਨਾਲ ਸਾਂਝਾ ਕਰ ਸਕਦਾ ਹਾਂ? ਹਾਂ ਜਾਂ ਨਾ ਕਹੋ।",
++    cShare: "ਕੀ ਮੈਂ ਤੁਹਾਡਾ ਨੰਬਰ ਕਾਰੀਗਰ ਨਾਲ ਸਾਂਝਾ ਕਰ ਸਕਦਾ ਹਾਂ? ਹਾਂ ਜਾਂ ਨਾ ਕਹੋ।",
++    pPhone: (d) =>
++      `ਤੁਹਾਡਾ ਨੰਬਰ ${spokenPhone(d.phone)} ਹੈ। ਮੈਂ ਇਸਨੂੰ ਗਾਹਕ ਨਾਲ ਸਾਂਝਾ ${d.sharePhone ? "ਕਰਾਂਗਾ" : "ਨਹੀਂ ਕਰਾਂਗਾ"}।`,
++    cPhone: (d) =>
++      `ਤੁਹਾਡਾ ਨੰਬਰ ${spokenPhone(d.phone)} ਹੈ। ਮੈਂ ਇਸਨੂੰ ਕਾਰੀਗਰ ਨਾਲ ਸਾਂਝਾ ${d.sharePhone ? "ਕਰਾਂਗਾ" : "ਨਹੀਂ ਕਰਾਂਗਾ"}।`,
++    badLoc: "ਇਹ ਇਲਾਕਾ ਨਹੀਂ ਲੱਭਿਆ। ਕਿਰਪਾ ਕਰਕੇ ਨੇੜੇ ਦਾ ਕੋਈ ਮਸ਼ਹੂਰ ਇਲਾਕਾ ਜਾਂ ਨਿਸ਼ਾਨੀ ਦੱਸੋ।",
++    noLoc: "ਮਾਫ਼ ਕਰਨਾ, ਤੁਹਾਡੀ ਥਾਂ ਨਹੀਂ ਲੱਭ ਸਕੀ। ਕਿਰਪਾ ਕਰਕੇ ਦੁਬਾਰਾ ਕਾਲ ਕਰੋ।",
+     again: "ਮਾਫ਼ ਕਰਨਾ, ਸਮਝ ਨਹੀਂ ਆਇਆ। ਕਿਰਪਾ ਕਰਕੇ ਇੱਕ ਵਾਰ ਫਿਰ ਦੱਸੋ।",
+     askName: "ਤੁਹਾਡਾ ਨਾਮ ਕੀ ਹੈ?",
+     askYears: "ਤੁਹਾਨੂੰ ਕਿੰਨੇ ਸਾਲ ਦਾ ਤਜਰਬਾ ਹੈ?",
+@@ -96,9 +129,9 @@ const P = {
+     pThanks: "ਧੰਨਵਾਦ। ਗਾਹਕ ਦੀ ਜਾਣਕਾਰੀ ਤੁਹਾਨੂੰ ਮੈਸੇਜ ਰਾਹੀਂ ਮਿਲ ਜਾਵੇਗੀ।",
+     pDecl: "ਠੀਕ ਹੈ, ਕੋਈ ਗੱਲ ਨਹੀਂ। ਧੰਨਵਾਦ।",
+     cCall: (p, r) =>
+-      `ਸਤ ਸ੍ਰੀ ਅਕਾਲ ${r.name}, ਖ਼ੁਸ਼ਖ਼ਬਰੀ ਹੈ। ${p.name} ਤੁਹਾਡੇ ${r.service} ਵਜੋਂ ਪੱਕੇ ਹੋ ਗਏ ਹਨ ਅਤੇ ${r.loc} ਆ ਰਹੇ ਹਨ। ਉਨ੍ਹਾਂ ਦਾ ਨੰਬਰ ${p.phone} ਹੈ। ਪੁਸ਼ਟੀ ਦਾ ਮੈਸੇਜ ਵੀ ਭੇਜਿਆ ਜਾ ਰਿਹਾ ਹੈ। ਧੰਨਵਾਦ।`,
++      `ਸਤ ਸ੍ਰੀ ਅਕਾਲ ${r.name}, ਖ਼ੁਸ਼ਖ਼ਬਰੀ ਹੈ। ${p.name} ਤੁਹਾਡੇ ${r.service} ਵਜੋਂ ਪੱਕੇ ਹੋ ਗਏ ਹਨ ਅਤੇ ${r.loc} ਆ ਰਹੇ ਹਨ। ${p.phone ? `ਉਨ੍ਹਾਂ ਦਾ ਨੰਬਰ ${spokenPhone(p.phone)} ਹੈ। ` : ""}ਪੁਸ਼ਟੀ ਦਾ ਮੈਸੇਜ ਵੀ ਭੇਜਿਆ ਜਾ ਰਿਹਾ ਹੈ। ਧੰਨਵਾਦ।`,
+     noProv: (r) =>
+-      `ਮਾਫ਼ ਕਰਨਾ ${r.name}, ਹੁਣ ਕੋਈ ${r.service} ਉਪਲਬਧ ਨਹੀਂ ਹੈ। ਕਿਰਪਾ ਕਰਕੇ ਥੋੜ੍ਹੀ ਦੇਰ ਬਾਅਦ ਕੋਸ਼ਿਸ਼ ਕਰੋ।`,
++      `ਮਾਫ਼ ਕਰਨਾ ${r.name}, ਹੁਣ 8 ਕਿਲੋਮੀਟਰ ਦੇ ਅੰਦਰ ਕੋਈ ${r.service} ਉਪਲਬਧ ਨਹੀਂ ਹੈ। ਕਿਰਪਾ ਕਰਕੇ ਥੋੜ੍ਹੀ ਦੇਰ ਬਾਅਦ ਕੋਸ਼ਿਸ਼ ਕਰੋ।`,
+   },
+ };
+ 
+diff --git a/public/index.html b/public/index.html
+index 8b55524..9b781fa 100644
+--- a/public/index.html
++++ b/public/index.html
+@@ -43,7 +43,8 @@
+           <table id="tr"></table>
+         </div>
+         <div class="c tbl">
+-          <h3>Matching: score = 100 − 8 × km + 1.5 × years</h3>
++          <h3>Matching: within 8 km, score = 100 − 8 × km + 1.5 × years</h3>
++          <small class="mut" id="gm" translate="no"></small>
+           <table id="tc"></table>
+         </div>
+         <div class="c">
+diff --git a/public/util-nlu.js b/public/util-nlu.js
+index 8d3688d..d167ff2 100644
+--- a/public/util-nlu.js
++++ b/public/util-nlu.js
+@@ -38,9 +38,9 @@ const detect = (t) => {
+ };
+ const tok = (t) => t.toLowerCase().split(/[\s,.!?।]+/),
+   wordSet = (s) => new Set(s.split(" "));
+-const NOS = wordSet("no nope nahi nahin nai na wrong नहीं नही ना ਨਹੀਂ ਨਹੀ ਨਾ"),
++const NOS = wordSet("no nope nahi nahin nai na wrong mat dont don't मत नहीं नही ना ਨਹੀਂ ਨਹੀ ਨਾ"),
+   YES = wordSet(
+-    "yes yeah yep ok okay sure correct right haan han haa ha theek thik ji confirm हाँ हां हा जी ठीक सही ਹਾਂ ਹਾ ਜੀ ਠੀਕ ਸਹੀ",
++    "yes yeah yep ok okay sure correct right haan han haa ha theek thik ji confirm हाँ हां हा जी ठीक सही बिल्कुल हांजी हाँजी haanji hanji bilkul ਹਾਂਜੀ ਬਿਲਕੁਲ ਹਾਂ ਹਾ ਜੀ ਠੀਕ ਸਹੀ",
+   ),
+   NOW = wordSet("now abhi urgent jaldi asap अभी जल्दी ਹੁਣ ਹੁਣੇ"),
+   TOM = wordSet("tomorrow kal कल ਕੱਲ ਕੱਲ੍ਹ"),
+@@ -87,10 +87,35 @@ const cleanName = (t) => {
+ const cleanLoc = (t) =>
+   t
+     .replace(
+-      /\b(i|work|live|in|at|near|mein|me|hoon|hun|ke|paas|the|area|is|my|location|locality)\b|में|मैं|हूँ|हूं|काम|करता|ਵਿੱਚ|ਮੈਂ|ਕੰਮ/gi,
++      /\b(i|work|live|in|at|near|mein|me|hoon|hun|ke|paas|the|area|is|my|location|locality)\b|रहता|रहती|रहते|ਰਹਿੰਦਾ|ਰਹਿੰਦੀ|में|मैं|हूँ|हूं|काम|करता|ਵਿੱਚ|ਮੈਂ|ਕੰਮ/gi,
+       " ",
+     )
+     .replace(/\s+/g, " ")
+     .trim() || null;
+-const fakePhone = () =>
+-  "+91 9" + ((1000 + Math.random() * 8999) | 0) + " " + ((10000 + Math.random() * 89999) | 0);
++// Phone numbers arrive as digits, as words ("nine eight...") or mixed, e.g. "double five"
++const DIGITS = {};
++"zero oh शून्य जीरो ਸਿਫਰ ਜੀਰੋ|one ek एक ਇੱਕ ਇਕ|two do दो ਦੋ|three teen तीन ਤਿੰਨ|four char chaar चार ਚਾਰ|five paanch panch पांच पाँच ਪੰਜ|six chhe chhah छह छः छे ਛੇ|seven saat सात ਸੱਤ|eight aath आठ ਅੱਠ|nine nau नौ ਨੌਂ ਨੌ"
++  .split("|")
++  .forEach((g, i) => g.split(" ").forEach((w) => (DIGITS[norm(w)] = String(i))));
++const REPEAT = {};
++"double डबल ਡਬਲ".split(" ").forEach((w) => (REPEAT[norm(w)] = 2));
++"triple ट्रिपल ਟ੍ਰਿਪਲ".split(" ").forEach((w) => (REPEAT[norm(w)] = 3));
++const parsePhone = (t) => {
++  const s = norm(t)
++    .replace(/[०-९]/g, (c) => c.charCodeAt(0) - 2406)
++    .replace(/[੦-੯]/g, (c) => c.charCodeAt(0) - 2662);
++  let n = "",
++    times = 1;
++  for (const w of s.split(/[\s,.!?।()+-]+/)) {
++    const d = /^\d+$/.test(w) ? w : DIGITS[w];
++    if (d) {
++      n += d[0].repeat(times) + d.slice(1);
++      times = 1;
++    } else if (REPEAT[w]) times = REPEAT[w];
++  }
++  if (n.length === 12 && n.startsWith("91")) n = n.slice(2);
++  if (n.length === 11 && n.startsWith("0")) n = n.slice(1);
++  return /^[6-9]\d{9}$/.test(n) ? "+91" + n : null;
++};
++// Read a number digit by digit, otherwise speech synthesis says it as one huge figure
++const spokenPhone = (p) => p.slice(-10).split("").join(" ");
+diff --git a/server/geocode.js b/server/geocode.js
+new file mode 100644
+index 0000000..23199f4
+--- /dev/null
++++ b/server/geocode.js
+@@ -0,0 +1,55 @@
++// Turns a spoken locality into coordinates using the Google Maps Geocoding API (key stays on the server).
++// Without a key, or if Google cannot answer, only the demo localities in matching.js are recognised.
++const { geo } = require("./matching");
++
++const MAX_AGE = 30 * 24 * 60 * 60 * 1000; // Google allows caching coordinates for 30 days at most
++const BROAD = /^(country|administrative_area_level_\d)$/;
++const cache = new Map();
++const isFresh = (point) => !!point && Date.now() - point.at < MAX_AGE;
++
++async function google(text) {
++  const city = process.env.SERVICE_CITY || "Ludhiana, Punjab, India";
++  const query = new URLSearchParams({
++    address: `${text}, ${city}`,
++    region: "in",
++    language: "en",
++    key: process.env.GOOGLE_MAPS_API_KEY,
++  });
++  const res = await fetch(`https://maps.googleapis.com/maps/api/geocode/json?${query}`, {
++    signal: AbortSignal.timeout(5000),
++  });
++  const body = await res.json();
++  if (body.status === "ZERO_RESULTS") return null;
++  if (body.status !== "OK") throw new Error(`${body.status} ${body.error_message || ""}`);
++  const r = body.results[0],
++    name = r.address_components[0].long_name;
++  // When Google does not know the area it returns the whole city or state: that is not a location
++  if (r.types.some((t) => BROAD.test(t)) || name.toLowerCase() === city.split(",")[0].toLowerCase())
++    return null;
++  const { lat, lng } = r.geometry.location;
++  return { n: name, la: lat, ln: lng };
++}
++
++async function locate(text) {
++  const key = String(text || "")
++    .trim()
++    .toLowerCase();
++  if (!key) return null;
++  if (isFresh(cache.get(key))) return cache.get(key);
++  let found = null;
++  if (process.env.GOOGLE_MAPS_API_KEY) {
++    try {
++      found = await google(key);
++    } catch (e) {
++      console.error("Google geocoding failed:", e.message);
++    }
++  }
++  const demo = !found && geo(key);
++  if (demo) found = { n: demo.n, la: demo.la, ln: demo.ln };
++  if (!found) return null;
++  const point = { ...found, at: Date.now() };
++  cache.set(key, point);
++  return point;
++}
++
++module.exports = { locate, isFresh };
+diff --git a/server/index.js b/server/index.js
+index 6d7d568..1aa6424 100644
+--- a/server/index.js
++++ b/server/index.js
+@@ -1,7 +1,14 @@
+ const express = require("express"),
+   path = require("path");
+ const store = require("./store"),
+-  { rank, geo, LOCS } = require("./matching");
++  { rank, geo, LOCS, MAX_KM } = require("./matching"),
++  { locate, isFresh } = require("./geocode");
++
++try {
++  process.loadEnvFile(); // reads .env when running with npm start
++} catch (e) {
++  /* no .env file */
++}
+ 
+ const app = express();
+ app.use(express.json());
+@@ -19,12 +26,15 @@ const log = (msg) => {
+   store.save();
+   emit("state");
+ };
++// A phone number leaves the server only if its owner agreed. Stored coordinates never leave it.
++const pub = ({ phone, point, ...o }) => (o.sharePhone ? { ...o, phone } : o);
+ const view = () => {
+   const { providers, requests, log } = store.db,
+-    withGeo = (o) => ({ ...o, geo: geo(o.loc) });
++    // The dashboard is not a Google map, so it plots only the built-in demo coordinates
++    forDashboard = ({ phone, point, ...o }) => ({ ...o, geo: geo(o.loc) });
+   return {
+-    providers: providers.map(withGeo),
+-    requests: requests.map(withGeo),
++    providers: providers.map(forDashboard),
++    requests: requests.map(forDashboard),
+     log: log.slice(-60),
+     locations: LOCS,
+   };
+@@ -40,10 +50,18 @@ const str = (v) =>
+ const config = () => ({
+   cloudStt: process.env.WISPR_API_KEY ? "configured" : "key not set",
+   sttInUse: "browser (Web Speech API)",
++  googleMaps: !!process.env.GOOGLE_MAPS_API_KEY,
+ });
++const mobile = (v) => {
++  const m = str(v).match(/^(?:\+91)?([6-9]\d{9})$/);
++  return m ? "+91" + m[1] : null;
++};
+ app.get("/api/config", (_, res) => res.json(config()));
+ app.get("/api/health", (_, res) => res.json({ ok: true }));
+ app.get("/api/state", (_, res) => res.json(view()));
++app.get("/api/geocode", async (req, res) =>
++  res.json({ found: !!(await locate(str(req.query.q))) }),
++);
+ app.get("/api/events", (req, res) => {
+   res.set({
+     "Content-Type": "text/event-stream",
+@@ -56,7 +74,7 @@ app.get("/api/events", (req, res) => {
+ });
+ 
+ // ---- Provider registration (created by the voice agent)
+-function addProvider(b) {
++async function addProvider(b) {
+   const p = {
+     id: store.id("P"),
+     name: str(b.name),
+@@ -65,38 +83,40 @@ function addProvider(b) {
+     loc: str(b.loc),
+     avail: str(b.avail) || "Today",
+     lang: ["en", "hi", "pa"].includes(b.lang) ? b.lang : "en",
+-    phone: str(b.phone),
++    phone: mobile(b.phone),
++    sharePhone: b.sharePhone === true,
+     busy: false,
+   };
++  p.point = await locate(p.loc);
+   store.db.providers.push(p);
+   log(
+-    `Provider registered by voice: ${p.name}, ${p.service}, ${p.years}y, "${p.loc}" → ${geo(p.loc) ? "mapped to " + geo(p.loc).n : "unmapped"}`,
++    `Provider registered by voice: ${p.name}, ${p.service}, ${p.years}y, "${p.loc}" → ${p.point ? "mapped to " + p.point.n : "unmapped, will not be matched"}`,
+   );
+   return p;
+ }
+-app.post("/api/providers", (req, res) => {
++app.post("/api/providers", async (req, res) => {
+   const b = req.body || {};
+-  if (!str(b.name) || !str(b.service) || !str(b.loc))
+-    return res.status(400).json({ error: "name, service and loc are required" });
+-  res.status(201).json(addProvider(b));
++  if (!str(b.name) || !str(b.service) || !str(b.loc) || !mobile(b.phone))
++    return res.status(400).json({ error: "name, service, loc and a 10 digit phone are required" });
++  res.status(201).json(pub(await addProvider(b)));
+ });
+-app.post("/api/providers/seed", (_, res) => {
+-  [
++app.post("/api/providers/seed", async (_, res) => {
++  const samples = [
+     ["Ramesh", "plumber", 8, "Model Town", "hi"],
+     ["Gurpreet", "plumber", 12, "Sarabha Nagar", "pa"],
+     ["Sunil", "plumber", 5, "BRS Nagar", "hi"],
+     ["Manjeet", "electrician", 10, "Civil Lines", "pa"],
+-  ].forEach(([name, service, years, loc, lang]) =>
+-    addProvider({
++  ];
++  for (const [name, service, years, loc, lang] of samples)
++    await addProvider({
+       name,
+       service,
+       years,
+       loc,
+       lang,
+-      phone:
+-        "+91 9" + ((1000 + Math.random() * 8999) | 0) + " " + ((10000 + Math.random() * 89999) | 0),
+-    }),
+-  );
++      phone: "+919" + Math.floor(100000000 + Math.random() * 899999999),
++      sharePhone: true,
++    });
+   res.json({ ok: true });
+ });
+ 
+@@ -106,16 +126,18 @@ function callNext(r) {
+   if (!c) {
+     r.status = "Unmatched";
+     log(`No provider accepted ${r.id}`);
+-    return emit("unmatched", { request: r });
++    return emit("unmatched", { request: pub(r) });
+   }
+   r.status = "Calling " + c.name;
+   log(`Calling ${c.name} · ${c.km} km · score ${c.score}`);
+-  emit("incoming", { providerId: c.providerId, request: r });
++  emit("incoming", { providerId: c.providerId, request: pub(r) });
+ }
+-app.post("/api/requests", (req, res) => {
++app.post("/api/requests", async (req, res) => {
+   const b = req.body || {};
+-  if (!["service", "loc", "name", "problem", "when"].every((k) => str(b[k])))
+-    return res.status(400).json({ error: "service, loc, name, problem and when are required" });
++  if (!["service", "loc", "name", "problem", "when"].every((k) => str(b[k])) || !mobile(b.phone))
++    return res
++      .status(400)
++      .json({ error: "service, loc, name, problem, when and a 10 digit phone are required" });
+   const r = {
+     id: store.id("KR-"),
+     service: str(b.service).toLowerCase(),
+@@ -123,24 +145,28 @@ app.post("/api/requests", (req, res) => {
+     loc: str(b.loc),
+     when: str(b.when),
+     name: str(b.name),
+-    phone: str(b.phone),
++    phone: mobile(b.phone),
++    sharePhone: b.sharePhone === true,
+     lang: ["en", "hi", "pa"].includes(b.lang) ? b.lang : "en",
+     status: "Searching",
+     cursor: 0,
+   };
+-  r.candidates = rank(r, store.db.providers).map((c) => ({
++  const point = await locate(r.loc);
++  // Look up providers again if their saved coordinates are missing or older than 30 days
++  for (const p of store.db.providers)
++    if (p.service === r.service && !isFresh(p.point)) p.point = await locate(p.loc);
++  r.candidates = (point ? rank({ ...r, point }, store.db.providers) : []).map((c) => ({
+     providerId: c.p.id,
+     name: c.p.name,
+     km: c.d,
+     score: c.s,
+-    known: c.known,
+     result: null,
+   }));
+   store.db.requests.push(r);
+   log(
+-    `Request ${r.id} created by voice: ${r.service} at "${r.loc}", ${r.when}. ${r.candidates.length} eligible provider(s).`,
++    `Request ${r.id} created by voice: ${r.service} at "${r.loc}", ${r.when}. ${r.candidates.length} eligible provider(s) within ${MAX_KM} km.`,
+   );
+-  res.status(201).json(r);
++  res.status(201).json(pub(r));
+   setTimeout(() => callNext(r), 1500);
+ });
+ app.post("/api/requests/:id/respond", (req, res) => {
+@@ -157,7 +183,7 @@ app.post("/api/requests/:id/respond", (req, res) => {
+     r.providerId = p.id;
+     r.provider = p.name;
+     log(`${p.name} accepted ${r.id}. Calling customer ${r.name}.`);
+-    emit("confirmed", { request: r, provider: p });
++    emit("confirmed", { request: pub(r), provider: pub(p) });
+   } else {
+     c.result = reason || "Declined";
+     log(`${p.name}: ${c.result}`);
+diff --git a/server/matching.js b/server/matching.js
+index 9c69730..a7d2e34 100644
+--- a/server/matching.js
++++ b/server/matching.js
+@@ -1,4 +1,4 @@
+-// Location gazetteer + provider ranking. Coordinates are approximate demo values for Ludhiana localities.
++// Location gazetteer + provider ranking. The list below is a fallback used when Google Maps is unavailable.
+ const LOCS = [
+   ["Model Town", 30.8973, 75.8372, "model town|मॉडल टाउन|ਮਾਡਲ ਟਾਊਨ"],
+   ["Sarabha Nagar", 30.8872, 75.8222, "sarabha|सराभा|ਸਰਾਭਾ"],
+@@ -22,26 +22,21 @@ const haversineKm = (a, b) => {
+   return 12742 * Math.asin(Math.sqrt(x));
+ };
+ 
+-// Filter: same trade, not busy, available. Score: 100 - 8*km + 1.5*min(years,15). Unknown locations get an estimated distance.
++// Filter: same trade, not busy, available AND within MAX_KM (straight line). Score: 100 - 8*km + 1.5*min(years,15).
++// A location that cannot be placed on the map is never matched.
++const MAX_KM = 8;
+ function rank(req, providers) {
+-  const g = geo(req.loc);
++  const g = req.point || geo(req.loc);
++  if (!g) return [];
+   return providers
+     .filter((p) => p.service === req.service && !p.busy && p.avail !== "Not today")
+-    .map((p) => {
+-      const pg = geo(p.loc),
+-        known = !!(g && pg);
+-      const km = known
+-        ? haversineKm(g, pg)
+-        : String(p.loc).toLowerCase() === String(req.loc).toLowerCase()
+-          ? 0.5
+-          : 6;
+-      return {
+-        p,
+-        d: +km.toFixed(1),
+-        s: Math.round(100 - km * 8 + Math.min(p.years || 0, 15) * 1.5),
+-        known,
+-      };
++    .flatMap((p) => {
++      const pg = p.point || geo(p.loc);
++      const km = pg ? haversineKm(g, pg) : Infinity;
++      if (km > MAX_KM) return [];
++      const s = Math.round(100 - km * 8 + Math.min(p.years || 0, 15) * 1.5);
++      return [{ p, d: +km.toFixed(1), s }];
+     })
+     .sort((a, b) => b.s - a.s);
+ }
+-module.exports = { LOCS, geo, rank };
++module.exports = { LOCS, MAX_KM, geo, rank };
+diff --git a/test/matching.test.js b/test/matching.test.js
+index 7206f2b..bd49e0e 100644
+--- a/test/matching.test.js
++++ b/test/matching.test.js
+@@ -38,3 +38,15 @@ test("busy, unavailable and wrong-trade providers are excluded", () => {
+   ];
+   assert.equal(rank({ service: "plumber", loc: "Dugri" }, ps).length, 0);
+ });
++test("providers farther than 8 km or at unknown places are never matched", () => {
++  const at = (la) => ({ point: { la, ln: 75.8 } });
++  const r = rank({ service: "plumber", loc: "x", ...at(30.9) }, [
++    P("inside", "a", 1, at(30.97)), // about 7.8 km
++    P("outside", "b", 15, at(30.974)), // about 8.2 km
++    P("unknown", "x", 15),
++  ]);
++  assert.deepEqual(
++    r.map((c) => c.p.id),
++    ["inside"],
++  );
++});

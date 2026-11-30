@@ -4,7 +4,21 @@ const P = {
   en: {
     pGreet:
       "Welcome to Karigar. I will register you for work. What kind of work do you do? For example plumber or electrician.",
-    askService: "Sorry, which work do you do? Plumber, electrician, carpenter or mechanic?",
+    askService: "Sorry, which work do you do? Plumber, electrician, carpenter, mechanic or painter?",
+    askServiceC:
+      "Sorry, which service do you need? Plumber, electrician, carpenter, mechanic or painter?",
+    noService: "Sorry, I could not understand the type of work. Please call again.",
+    askPhone: "What is your 10 digit mobile number?",
+    badPhone: "Sorry, please say all 10 digits of your mobile number again, slowly.",
+    noPhone: "Sorry, I could not get your number. Please call again.",
+    pShare: "May I share your number with the customer? Please say yes or no.",
+    cShare: "May I share your number with the service person? Please say yes or no.",
+    pPhone: (d) =>
+      `Your number is ${spokenPhone(d.phone)}. I will ${d.sharePhone ? "" : "not "}share it with the customer.`,
+    cPhone: (d) =>
+      `Your number is ${spokenPhone(d.phone)}. I will ${d.sharePhone ? "" : "not "}share it with the service person.`,
+    badLoc: "I could not find that area. Please tell me a nearby well known area or landmark.",
+    noLoc: "Sorry, I could not find your location. Please call again.",
     again: "Sorry, I did not catch that. Please say it once more.",
     askName: "Nice. What is your name?",
     askYears: "How many years of experience do you have?",
@@ -29,13 +43,27 @@ const P = {
     pThanks: "Thank you. Customer details will be sent to you by message. Goodbye.",
     pDecl: "Okay, no problem. Goodbye.",
     cCall: (p, r) =>
-      `Hello ${r.name}, good news. ${p.name}, your ${r.service}, has confirmed and is coming to ${r.loc}. Phone number ${p.phone}. A confirmation message is also on its way. Thank you for using Karigar.`,
+      `Hello ${r.name}, good news. ${p.name}, your ${r.service}, has confirmed and is coming to ${r.loc}. ${p.phone ? `Phone number ${spokenPhone(p.phone)}. ` : ""}A confirmation message is also on its way. Thank you for using Karigar.`,
     noProv: (r) =>
-      `Sorry ${r.name}, no ${r.service} is available right now. Please try again shortly.`,
+      `Sorry ${r.name}, no ${r.service} is available within 8 km right now. Please try again shortly.`,
   },
   hi: {
     pGreet: "कारीगर में आपका स्वागत है। आप कौन सा काम करते हैं? जैसे प्लंबर या इलेक्ट्रीशियन।",
-    askService: "माफ़ कीजिए, आप कौन सा काम करते हैं? प्लंबर, इलेक्ट्रीशियन, कारपेंटर या मैकेनिक?",
+    askService: "माफ़ कीजिए, आप कौन सा काम करते हैं? प्लंबर, इलेक्ट्रीशियन, कारपेंटर, मैकेनिक या पेंटर?",
+    askServiceC:
+      "माफ़ कीजिए, आपको किस कारीगर की ज़रूरत है? प्लंबर, इलेक्ट्रीशियन, कारपेंटर, मैकेनिक या पेंटर?",
+    noService: "माफ़ कीजिए, काम का प्रकार समझ नहीं आया। कृपया दोबारा कॉल करें।",
+    askPhone: "आपका 10 अंकों का मोबाइल नंबर क्या है?",
+    badPhone: "माफ़ कीजिए, अपने मोबाइल नंबर के सभी 10 अंक धीरे-धीरे फिर से बोलिए।",
+    noPhone: "माफ़ कीजिए, आपका नंबर समझ नहीं आया। कृपया दोबारा कॉल करें।",
+    pShare: "क्या मैं आपका नंबर ग्राहक के साथ साझा कर सकता हूँ? हाँ या ना बोलिए।",
+    cShare: "क्या मैं आपका नंबर कारीगर के साथ साझा कर सकता हूँ? हाँ या ना बोलिए।",
+    pPhone: (d) =>
+      `आपका नंबर ${spokenPhone(d.phone)} है। मैं इसे ग्राहक के साथ साझा ${d.sharePhone ? "करूँगा" : "नहीं करूँगा"}।`,
+    cPhone: (d) =>
+      `आपका नंबर ${spokenPhone(d.phone)} है। मैं इसे कारीगर के साथ साझा ${d.sharePhone ? "करूँगा" : "नहीं करूँगा"}।`,
+    badLoc: "यह इलाका नहीं मिला। कृपया पास का कोई जाना-पहचाना इलाका या निशान बताइए।",
+    noLoc: "माफ़ कीजिए, आपकी जगह नहीं मिल पाई। कृपया दोबारा कॉल करें।",
     again: "माफ़ कीजिए, समझ नहीं आया। कृपया एक बार फिर बोलिए।",
     askName: "आपका नाम क्या है?",
     askYears: "आपको कितने साल का अनुभव है?",
@@ -58,13 +86,27 @@ const P = {
     pThanks: "धन्यवाद। ग्राहक की जानकारी आपको मैसेज से मिल जाएगी।",
     pDecl: "ठीक है, कोई बात नहीं। धन्यवाद।",
     cCall: (p, r) =>
-      `नमस्ते ${r.name}, अच्छी खबर है। ${p.name} आपके ${r.service} के रूप में पक्के हो गए हैं और ${r.loc} आ रहे हैं। उनका नंबर ${p.phone} है। पुष्टि का मैसेज भी भेजा जा रहा है। धन्यवाद।`,
+      `नमस्ते ${r.name}, अच्छी खबर है। ${p.name} आपके ${r.service} के रूप में पक्के हो गए हैं और ${r.loc} आ रहे हैं। ${p.phone ? `उनका नंबर ${spokenPhone(p.phone)} है। ` : ""}पुष्टि का मैसेज भी भेजा जा रहा है। धन्यवाद।`,
     noProv: (r) =>
-      `माफ़ कीजिए ${r.name}, अभी कोई ${r.service} उपलब्ध नहीं है। कृपया थोड़ी देर में फिर कोशिश करें।`,
+      `माफ़ कीजिए ${r.name}, अभी 8 किलोमीटर के अंदर कोई ${r.service} उपलब्ध नहीं है। कृपया थोड़ी देर में फिर कोशिश करें।`,
   },
   pa: {
     pGreet: "ਕਾਰੀਗਰ ਵਿੱਚ ਤੁਹਾਡਾ ਸੁਆਗਤ ਹੈ। ਤੁਸੀਂ ਕਿਹੜਾ ਕੰਮ ਕਰਦੇ ਹੋ? ਜਿਵੇਂ ਪਲੰਬਰ ਜਾਂ ਇਲੈਕਟ੍ਰੀਸ਼ਨ।",
-    askService: "ਮਾਫ਼ ਕਰਨਾ, ਤੁਸੀਂ ਕਿਹੜਾ ਕੰਮ ਕਰਦੇ ਹੋ? ਪਲੰਬਰ, ਇਲੈਕਟ੍ਰੀਸ਼ਨ, ਤਰਖਾਣ ਜਾਂ ਮਕੈਨਿਕ?",
+    askService: "ਮਾਫ਼ ਕਰਨਾ, ਤੁਸੀਂ ਕਿਹੜਾ ਕੰਮ ਕਰਦੇ ਹੋ? ਪਲੰਬਰ, ਇਲੈਕਟ੍ਰੀਸ਼ਨ, ਤਰਖਾਣ, ਮਕੈਨਿਕ ਜਾਂ ਪੇਂਟਰ?",
+    askServiceC:
+      "ਮਾਫ਼ ਕਰਨਾ, ਤੁਹਾਨੂੰ ਕਿਹੜੇ ਕਾਰੀਗਰ ਦੀ ਲੋੜ ਹੈ? ਪਲੰਬਰ, ਇਲੈਕਟ੍ਰੀਸ਼ਨ, ਤਰਖਾਣ, ਮਕੈਨਿਕ ਜਾਂ ਪੇਂਟਰ?",
+    noService: "ਮਾਫ਼ ਕਰਨਾ, ਕੰਮ ਦੀ ਕਿਸਮ ਸਮਝ ਨਹੀਂ ਆਈ। ਕਿਰਪਾ ਕਰਕੇ ਦੁਬਾਰਾ ਕਾਲ ਕਰੋ।",
+    askPhone: "ਤੁਹਾਡਾ 10 ਅੰਕਾਂ ਵਾਲਾ ਮੋਬਾਈਲ ਨੰਬਰ ਕੀ ਹੈ?",
+    badPhone: "ਮਾਫ਼ ਕਰਨਾ, ਆਪਣੇ ਮੋਬਾਈਲ ਨੰਬਰ ਦੇ ਸਾਰੇ 10 ਅੰਕ ਹੌਲੀ-ਹੌਲੀ ਦੁਬਾਰਾ ਦੱਸੋ।",
+    noPhone: "ਮਾਫ਼ ਕਰਨਾ, ਤੁਹਾਡਾ ਨੰਬਰ ਸਮਝ ਨਹੀਂ ਆਇਆ। ਕਿਰਪਾ ਕਰਕੇ ਦੁਬਾਰਾ ਕਾਲ ਕਰੋ।",
+    pShare: "ਕੀ ਮੈਂ ਤੁਹਾਡਾ ਨੰਬਰ ਗਾਹਕ ਨਾਲ ਸਾਂਝਾ ਕਰ ਸਕਦਾ ਹਾਂ? ਹਾਂ ਜਾਂ ਨਾ ਕਹੋ।",
+    cShare: "ਕੀ ਮੈਂ ਤੁਹਾਡਾ ਨੰਬਰ ਕਾਰੀਗਰ ਨਾਲ ਸਾਂਝਾ ਕਰ ਸਕਦਾ ਹਾਂ? ਹਾਂ ਜਾਂ ਨਾ ਕਹੋ।",
+    pPhone: (d) =>
+      `ਤੁਹਾਡਾ ਨੰਬਰ ${spokenPhone(d.phone)} ਹੈ। ਮੈਂ ਇਸਨੂੰ ਗਾਹਕ ਨਾਲ ਸਾਂਝਾ ${d.sharePhone ? "ਕਰਾਂਗਾ" : "ਨਹੀਂ ਕਰਾਂਗਾ"}।`,
+    cPhone: (d) =>
+      `ਤੁਹਾਡਾ ਨੰਬਰ ${spokenPhone(d.phone)} ਹੈ। ਮੈਂ ਇਸਨੂੰ ਕਾਰੀਗਰ ਨਾਲ ਸਾਂਝਾ ${d.sharePhone ? "ਕਰਾਂਗਾ" : "ਨਹੀਂ ਕਰਾਂਗਾ"}।`,
+    badLoc: "ਇਹ ਇਲਾਕਾ ਨਹੀਂ ਲੱਭਿਆ। ਕਿਰਪਾ ਕਰਕੇ ਨੇੜੇ ਦਾ ਕੋਈ ਮਸ਼ਹੂਰ ਇਲਾਕਾ ਜਾਂ ਨਿਸ਼ਾਨੀ ਦੱਸੋ।",
+    noLoc: "ਮਾਫ਼ ਕਰਨਾ, ਤੁਹਾਡੀ ਥਾਂ ਨਹੀਂ ਲੱਭ ਸਕੀ। ਕਿਰਪਾ ਕਰਕੇ ਦੁਬਾਰਾ ਕਾਲ ਕਰੋ।",
     again: "ਮਾਫ਼ ਕਰਨਾ, ਸਮਝ ਨਹੀਂ ਆਇਆ। ਕਿਰਪਾ ਕਰਕੇ ਇੱਕ ਵਾਰ ਫਿਰ ਦੱਸੋ।",
     askName: "ਤੁਹਾਡਾ ਨਾਮ ਕੀ ਹੈ?",
     askYears: "ਤੁਹਾਨੂੰ ਕਿੰਨੇ ਸਾਲ ਦਾ ਤਜਰਬਾ ਹੈ?",
@@ -87,8 +129,39 @@ const P = {
     pThanks: "ਧੰਨਵਾਦ। ਗਾਹਕ ਦੀ ਜਾਣਕਾਰੀ ਤੁਹਾਨੂੰ ਮੈਸੇਜ ਰਾਹੀਂ ਮਿਲ ਜਾਵੇਗੀ।",
     pDecl: "ਠੀਕ ਹੈ, ਕੋਈ ਗੱਲ ਨਹੀਂ। ਧੰਨਵਾਦ।",
     cCall: (p, r) =>
-      `ਸਤ ਸ੍ਰੀ ਅਕਾਲ ${r.name}, ਖ਼ੁਸ਼ਖ਼ਬਰੀ ਹੈ। ${p.name} ਤੁਹਾਡੇ ${r.service} ਵਜੋਂ ਪੱਕੇ ਹੋ ਗਏ ਹਨ ਅਤੇ ${r.loc} ਆ ਰਹੇ ਹਨ। ਉਨ੍ਹਾਂ ਦਾ ਨੰਬਰ ${p.phone} ਹੈ। ਪੁਸ਼ਟੀ ਦਾ ਮੈਸੇਜ ਵੀ ਭੇਜਿਆ ਜਾ ਰਿਹਾ ਹੈ। ਧੰਨਵਾਦ।`,
+      `ਸਤ ਸ੍ਰੀ ਅਕਾਲ ${r.name}, ਖ਼ੁਸ਼ਖ਼ਬਰੀ ਹੈ। ${p.name} ਤੁਹਾਡੇ ${r.service} ਵਜੋਂ ਪੱਕੇ ਹੋ ਗਏ ਹਨ ਅਤੇ ${r.loc} ਆ ਰਹੇ ਹਨ। ${p.phone ? `ਉਨ੍ਹਾਂ ਦਾ ਨੰਬਰ ${spokenPhone(p.phone)} ਹੈ। ` : ""}ਪੁਸ਼ਟੀ ਦਾ ਮੈਸੇਜ ਵੀ ਭੇਜਿਆ ਜਾ ਰਿਹਾ ਹੈ। ਧੰਨਵਾਦ।`,
     noProv: (r) =>
-      `ਮਾਫ਼ ਕਰਨਾ ${r.name}, ਹੁਣ ਕੋਈ ${r.service} ਉਪਲਬਧ ਨਹੀਂ ਹੈ। ਕਿਰਪਾ ਕਰਕੇ ਥੋੜ੍ਹੀ ਦੇਰ ਬਾਅਦ ਕੋਸ਼ਿਸ਼ ਕਰੋ।`,
+      `ਮਾਫ਼ ਕਰਨਾ ${r.name}, ਹੁਣ 8 ਕਿਲੋਮੀਟਰ ਦੇ ਅੰਦਰ ਕੋਈ ${r.service} ਉਪਲਬਧ ਨਹੀਂ ਹੈ। ਕਿਰਪਾ ਕਰਕੇ ਥੋੜ੍ਹੀ ਦੇਰ ਬਾਅਦ ਕੋਸ਼ਿਸ਼ ਕਰੋ।`,
   },
+};
+
+// Stored values stay in English (the server matches on them); translate only what the agent speaks
+const WORDS = {
+  hi: {
+    plumber: "प्लंबर",
+    electrician: "इलेक्ट्रीशियन",
+    carpenter: "कारपेंटर",
+    mechanic: "मैकेनिक",
+    painter: "पेंटर",
+    Now: "अभी",
+    Today: "आज",
+    Tomorrow: "कल",
+    "Not today": "आज नहीं",
+  },
+  pa: {
+    plumber: "ਪਲੰਬਰ",
+    electrician: "ਇਲੈਕਟ੍ਰੀਸ਼ਨ",
+    carpenter: "ਤਰਖਾਣ",
+    mechanic: "ਮਕੈਨਿਕ",
+    painter: "ਪੇਂਟਰ",
+    Now: "ਹੁਣੇ",
+    Today: "ਅੱਜ",
+    Tomorrow: "ਕੱਲ੍ਹ",
+    "Not today": "ਅੱਜ ਨਹੀਂ",
+  },
+};
+const localize = (lang, d) => {
+  const out = { ...d };
+  for (const k of ["service", "avail", "when"]) out[k] = WORDS[lang]?.[d[k]] || d[k];
+  return out;
 };

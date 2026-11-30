@@ -1,4 +1,4 @@
-// Location gazetteer + provider ranking. Coordinates are approximate demo values for Ludhiana localities.
+// Location gazetteer + provider ranking. The list below is a fallback used when Google Maps is unavailable.
 const LOCS = [
   ["Model Town", 30.8973, 75.8372, "model town|मॉडल टाउन|ਮਾਡਲ ਟਾਊਨ"],
   ["Sarabha Nagar", 30.8872, 75.8222, "sarabha|सराभा|ਸਰਾਭਾ"],
@@ -22,26 +22,21 @@ const haversineKm = (a, b) => {
   return 12742 * Math.asin(Math.sqrt(x));
 };
 
-// Filter: same trade, not busy, available. Score: 100 - 8*km + 1.5*min(years,15). Unknown locations get an estimated distance.
+// Filter: same trade, not busy, available AND within MAX_KM (straight line). Score: 100 - 8*km + 1.5*min(years,15).
+// A location that cannot be placed on the map is never matched.
+const MAX_KM = 8;
 function rank(req, providers) {
-  const g = geo(req.loc);
+  const g = req.point || geo(req.loc);
+  if (!g) return [];
   return providers
     .filter((p) => p.service === req.service && !p.busy && p.avail !== "Not today")
-    .map((p) => {
-      const pg = geo(p.loc),
-        known = !!(g && pg);
-      const km = known
-        ? haversineKm(g, pg)
-        : String(p.loc).toLowerCase() === String(req.loc).toLowerCase()
-          ? 0.5
-          : 6;
-      return {
-        p,
-        d: +km.toFixed(1),
-        s: Math.round(100 - km * 8 + Math.min(p.years || 0, 15) * 1.5),
-        known,
-      };
+    .flatMap((p) => {
+      const pg = p.point || geo(p.loc);
+      const km = pg ? haversineKm(g, pg) : Infinity;
+      if (km > MAX_KM) return [];
+      const s = Math.round(100 - km * 8 + Math.min(p.years || 0, 15) * 1.5);
+      return [{ p, d: +km.toFixed(1), s }];
     })
     .sort((a, b) => b.s - a.s);
 }
-module.exports = { LOCS, geo, rank };
+module.exports = { LOCS, MAX_KM, geo, rank };

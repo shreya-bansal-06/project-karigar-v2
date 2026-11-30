@@ -27,6 +27,39 @@ async function slot(ph, d, k, q, f) {
   }
 }
 
+// End the call politely when a required answer cannot be understood
+async function giveUp(ph, message) {
+  await ph.say(message);
+  ph.end();
+  throw Error("end");
+}
+
+// The trade must be one we support, so never save the raw sentence as the service
+async function askTrade(ph, d, q) {
+  for (let i = 0; d.service == null && i < 3; i++) d.service = detect(await ph.ask(q));
+  if (!d.service) await giveUp(ph, P[ph.lang].noService);
+}
+
+// Accept an area only if the server can place it on the map
+async function askLoc(ph, d, q) {
+  for (let i = 0; i < 3; i++) {
+    const loc = cleanLoc(await ph.ask(i ? P[ph.lang].badLoc : q));
+    if (loc && (await api("/api/geocode?q=" + encodeURIComponent(loc))).found) return (d.loc = loc);
+  }
+  await giveUp(ph, P[ph.lang].noLoc);
+}
+
+// Phone number first, then a separate permission question: anything but a clear yes means no
+async function askPhone(ph, d, shareQuestion) {
+  const T = P[ph.lang];
+  for (let i = 0; !d.phone && i < 3; i++)
+    d.phone = parsePhone(await ph.ask(i ? T.badPhone : T.askPhone));
+  if (!d.phone) await giveUp(ph, T.noPhone);
+  let a = await ph.ask(shareQuestion);
+  if (!isYes(a) && !isNo(a)) a = await ph.ask(`${T.again} ${shareQuestion}`);
+  d.sharePhone = isYes(a) && !isNo(a);
+}
+
 // ---- Side 1: provider registers by phone call
 async function provFlow(ph) {
   const T = P[ph.lang],
@@ -35,10 +68,11 @@ async function provFlow(ph) {
   d.service = detect(a);
   if (/year|yrs|saal|साल|ਸਾਲ|experience|अनुभव|ਤਜਰਬਾ/i.test(a)) d.years = num(a);
   d.avail = availOf(a);
-  await slot(ph, d, "service", T.askService, detect);
+  await askTrade(ph, d, T.askService);
   await slot(ph, d, "name", T.askName, cleanName);
   await slot(ph, d, "years", T.askYears, num);
-  await slot(ph, d, "loc", T.askLoc, cleanLoc);
+  await askLoc(ph, d, T.askLoc);
+  await askPhone(ph, d, T.pShare);
   await slot(
     ph,
     d,
@@ -46,12 +80,12 @@ async function provFlow(ph) {
     T.askAvail,
     (a) => availOf(a) || (isNo(a) ? "Not today" : isYes(a) ? "Today" : null),
   );
-  const c = await ph.ask(T.pConfirm(d));
+  const c = await ph.ask(`${T.pPhone(d)} ${T.pConfirm(localize(ph.lang, d))}`);
   if (isNo(c) && !isYes(c)) {
     await ph.say(T.pRetry);
     return provFlow(ph);
   }
-  await api("/api/providers", { ...d, lang: ph.lang, phone: fakePhone() });
+  await api("/api/providers", { ...d, lang: ph.lang });
   await ph.say(T.pSaved);
   await sleep(900);
   ph.end();
@@ -65,22 +99,23 @@ async function consFlow(ph) {
   d.service = detect(a);
   d.when = availOf(a);
   d.problem = a.length > 28 ? a : null;
-  await slot(ph, d, "service", T.askService, detect);
+  await askTrade(ph, d, T.askServiceC);
   await slot(ph, d, "problem", T.askProblem, (a) => a.trim() || null);
-  await slot(ph, d, "loc", T.askLocC, cleanLoc);
+  await askLoc(ph, d, T.askLocC);
   await slot(ph, d, "when", T.askWhen, availOf);
   await slot(ph, d, "name", T.askNameC, cleanName);
-  const c = await ph.ask(T.cConfirm(d));
+  await askPhone(ph, d, T.cShare);
+  const c = await ph.ask(`${T.cPhone(d)} ${T.cConfirm(localize(ph.lang, d))}`);
   if (isNo(c) && !isYes(c)) {
     await ph.say(T.pRetry);
     return consFlow(ph);
   }
   try {
-    await ph.say(T.cSaved(d));
+    await ph.say(T.cSaved(localize(ph.lang, d)));
     await sleep(900);
   } finally {
     ph.end();
-    await api("/api/requests", { ...d, lang: ph.lang, phone: fakePhone() });
+    await api("/api/requests", { ...d, lang: ph.lang });
   }
 }
 
@@ -97,7 +132,7 @@ async function onIncoming({ providerId, request: r }) {
   else {
     try {
       const T = P[p.lang],
-        a = await PP.ask(T.ring(p, r));
+        a = await PP.ask(T.ring(p, localize(p.lang, r)));
       ok = isYes(a) && !isNo(a);
       await PP.say(ok ? T.pThanks : T.pDecl);
     } catch (e) {
@@ -106,7 +141,8 @@ async function onIncoming({ providerId, request: r }) {
     await sleep(700);
     PP.end();
   }
-  if (ok) PP.sms(`Job ${r.id}: ${r.name} (${r.phone}) at ${r.loc}. ${r.problem}`);
+  if (ok)
+    PP.sms(`Job ${r.id}: ${r.name}${r.phone ? ` (${r.phone})` : ""} at ${r.loc}. ${r.problem}`);
   await api(`/api/requests/${r.id}/respond`, { providerId: p.id, accepted: ok, reason });
 }
 async function notifyConsumer(r, textFn, smsText) {
@@ -123,10 +159,11 @@ async function notifyConsumer(r, textFn, smsText) {
 const onConfirmed = ({ request: r, provider: p }) =>
   notifyConsumer(
     r,
-    () => P[r.lang].cCall(p, r),
-    `Confirmed! ${r.service} ${p.name} (${p.phone}) will reach ${r.loc} ${r.when}. Ref ${r.id}.`,
+    () => P[r.lang].cCall(p, localize(r.lang, r)),
+    `Confirmed! ${r.service} ${p.name}${p.phone ? ` (${p.phone})` : ""} will reach ${r.loc} ${r.when}. Ref ${r.id}.`,
   );
-const onUnmatched = ({ request: r }) => notifyConsumer(r, () => P[r.lang].noProv(r));
+const onUnmatched = ({ request: r }) =>
+  notifyConsumer(r, () => P[r.lang].noProv(localize(r.lang, r)));
 const es = new EventSource("/api/events");
 es.onmessage = (e) => {
   const m = JSON.parse(e.data);
@@ -171,7 +208,7 @@ function render() {
       ? cur.candidates
           .map(
             (c, i) =>
-              `<tr class="${c.result == "Accepted" ? "win" : ""}"><td>${esc(c.name)}</td><td>${c.km}${c.known ? "" : " (est.)"}</td><td>${c.score}</td><td>${c.result || (i == cur.cursor ? "Calling now" : "Queued")}</td></tr>`,
+              `<tr class="${c.result == "Accepted" ? "win" : ""}"><td>${esc(c.name)}</td><td>${c.km}</td><td>${c.score}</td><td>${c.result || (i == cur.cursor ? "Calling now" : "Queued")}</td></tr>`,
           )
           .join("")
       : '<tr><td colspan="4" class="mut">Waiting for a request</td></tr>');
@@ -211,5 +248,7 @@ $("#seed").onclick = () => api("/api/providers/seed", {});
 $("#rst").onclick = () => api("/api/reset", {}).then(() => location.reload());
 refresh();
 api("/api/config").then((c) => {
-  $("#cfg").textContent = `Cloud STT: ${c.cloudStt} · using ${c.sttInUse}`;
+  const maps = c.googleMaps ? "Google Maps" : "key not set, demo areas only";
+  $("#cfg").textContent = `Cloud STT: ${c.cloudStt} · using ${c.sttInUse} · Maps: ${maps}`;
+  $("#gm").textContent = c.googleMaps ? "Google Maps" : "";
 });
