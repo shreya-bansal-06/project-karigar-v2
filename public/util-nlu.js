@@ -87,7 +87,7 @@ const cleanName = (t) => {
 const cleanLoc = (t) =>
   t
     .replace(
-      /\b(i|work|live|in|at|near|mein|me|hoon|hun|ke|paas|the|area|is|my|location|locality)\b|रहता|रहती|रहते|ਰਹਿੰਦਾ|ਰਹਿੰਦੀ|में|मैं|हूँ|हूं|काम|करता|ਵਿੱਚ|ਮੈਂ|ਕੰਮ/gi,
+      /\b(i|work|live|stay|in|at|near|mein|me|hoon|hun|ke|paas|the|area|is|my|location|locality|house|ghar|mera|meri|mere|place|address)\b|रहता|रहती|रहते|ਰਹਿੰਦਾ|ਰਹਿੰਦੀ|में|मैं|हूँ|हूं|काम|करता|ਵਿੱਚ|ਮੈਂ|ਕੰਮ|ਘਰ|ਮੇਰਾ|ਮੇਰੀ|ਮੇਰੇ|ਪਾਸ|ਨੇੜੇ|पास/gi,
       " ",
     )
     .replace(/\s+/g, " ")

@@ -425,3 +425,130 @@ svg {
   background: #ff993333;
   font-size: 12px;
 }
+
+/* ---- Simple Clean Real Map UI ---- */
+.map-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.map-head h3 {
+  margin: 0;
+  font-size: 13px;
+  color: var(--mut);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.map-legend {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--mut);
+}
+.map-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+.dot.prov {
+  background: #0f9d8a;
+}
+.dot.cust {
+  background: #ff9933;
+}
+.dot.line {
+  background: #ff9933;
+  width: 14px;
+  height: 3px;
+  border-radius: 2px;
+}
+
+#map {
+  width: 100%;
+  height: 330px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: #f0f2f5;
+  position: relative;
+  z-index: 1;
+}
+
+/* Simple clean map pins */
+.map-pin {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+.map-pin:hover {
+  transform: scale(1.3);
+}
+.map-pin.prov {
+  background: #0f9d8a;
+}
+.map-pin.cust {
+  background: #ff9933;
+  border-radius: 3px;
+}
+.map-pin.matched {
+  box-shadow: 0 0 0 3px rgba(15, 157, 138, 0.4), 0 2px 6px rgba(0,0,0,0.3);
+  transform: scale(1.15);
+}
+
+/* Anti-overlap tooltips */
+.map-label {
+  background: var(--card) !important;
+  color: var(--ink) !important;
+  border: 1px solid var(--line) !important;
+  border-radius: 4px !important;
+  padding: 1px 5px !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  white-space: nowrap !important;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.15) !important;
+  pointer-events: none !important;
+}
+.map-label::before {
+  display: none !important;
+}
+.map-label.prov {
+  border-color: #0f9d8a88 !important;
+  color: #0b7a6b !important;
+}
+.map-label.cust {
+  border-color: #ff993388 !important;
+  color: #c96b05 !important;
+}
+.map-label.matched {
+  font-weight: 700 !important;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25) !important;
+}
+
+/* Midline connection badge */
+.mid-badge {
+  background: #1b1f3b !important;
+  color: #fff !important;
+  font-size: 10px !important;
+  font-weight: 600 !important;
+  padding: 2px 6px !important;
+  border-radius: 10px !important;
+  border: none !important;
+  white-space: nowrap !important;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3) !important;
+}
+.mid-badge::before {
+  display: none !important;
+}

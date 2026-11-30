@@ -4,6 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Karigar</title>
+    <link rel="stylesheet" href="leaflet/leaflet.css" />
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
@@ -31,7 +32,14 @@
           </div>
         </div>
         <div class="c">
-          <h3>Location mapping</h3>
+          <div class="map-head">
+            <h3>Location mapping</h3>
+            <div class="map-legend">
+              <span><i class="dot prov"></i> Provider</span>
+              <span><i class="dot cust"></i> Customer</span>
+              <span id="matchLegend" style="display:none"><i class="dot line"></i> Matched</span>
+            </div>
+          </div>
           <div id="map"></div>
         </div>
         <div class="c tbl">
@@ -57,6 +65,7 @@
         <div id="cp"></div>
       </section>
     </main>
+    <script src="leaflet/leaflet.js"></script>
     <script src="util-nlu.js"></script>
     <script src="i18n.js"></script>
     <script src="phone.js"></script>

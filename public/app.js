@@ -43,8 +43,14 @@ async function askTrade(ph, d, q) {
 // Accept an area only if the server can place it on the map
 async function askLoc(ph, d, q) {
   for (let i = 0; i < 3; i++) {
-    const loc = cleanLoc(await ph.ask(i ? P[ph.lang].badLoc : q));
-    if (loc && (await api("/api/geocode?q=" + encodeURIComponent(loc))).found) return (d.loc = loc);
+    const raw = await ph.ask(i ? P[ph.lang].badLoc : q);
+    const loc = cleanLoc(raw) || (raw ? raw.trim() : null);
+    if (loc) {
+      const result = await api("/api/geocode?q=" + encodeURIComponent(loc));
+      if (result.found) return (d.loc = loc);
+      if (result.googleMapsStatus && !["configured", "not configured", "ZERO_RESULTS"].includes(result.googleMapsStatus))
+        console.warn(`[Location] Google Maps geocoding status: ${result.googleMapsStatus}`);
+    }
   }
   await giveUp(ph, P[ph.lang].noLoc);
 }
@@ -124,6 +130,15 @@ async function onIncoming({ providerId, request: r }) {
   await refresh();
   const p = S.providers.find((x) => x.id == providerId);
   if (!p) return;
+  const cand = r.candidates && r.candidates.find((c) => c.providerId === providerId);
+  if (cand && cand.km > 8) {
+    await api(`/api/requests/${r.id}/respond`, {
+      providerId: p.id,
+      accepted: false,
+      reason: "Too far (> 8 km)",
+    });
+    return;
+  }
   while (PP.inCall) await sleep(500);
   PP.setLang(p.lang);
   let ok = false,
@@ -172,13 +187,169 @@ es.onmessage = (e) => {
   ]?.(m);
 };
 
-// ---- Side 2: backend dashboard
-const pt = (o) => {
-  const g = o && o.geo;
-  return g
-    ? { x: ((g.ln - 75.79) / 0.09) * 400, y: ((30.92 - g.la) / 0.06) * 240 }
-    : { x: 200, y: 120 };
-};
+// ---- Side 2: backend dashboard & simple real map
+let map = null;
+let markersLayer = null;
+let routesLayer = null;
+
+function initMap() {
+  if (map || typeof L === "undefined") return;
+  const el = $("#map");
+  if (!el) return;
+  el.innerHTML = "";
+
+  map = L.map("map", {
+    zoomControl: false,
+    attributionControl: false,
+  }).setView([30.897, 75.837], 13);
+
+  L.control.zoom({ position: "topright" }).addTo(map);
+
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19,
+  }).addTo(map);
+
+  markersLayer = L.layerGroup().addTo(map);
+  routesLayer = L.layerGroup().addTo(map);
+
+  window.addEventListener("resize", () => {
+    if (map) map.invalidateSize();
+  });
+}
+
+function updateMap(cur) {
+  if (!map) {
+    initMap();
+    if (!map) return;
+  }
+
+  markersLayer.clearLayers();
+  routesLayer.clearLayers();
+
+  // Find active candidate or confirmed provider
+  const c = cur && cur.candidates && cur.candidates[Math.min(cur.cursor, cur.candidates.length - 1)];
+  const activeProvId = cur && (cur.providerId || (c && c.providerId));
+  const isConfirmed = cur && cur.status === "Confirmed";
+  const isCalling = cur && cur.status && cur.status.startsWith("Calling");
+
+  // Show / hide legend matched indicator
+  const leg = $("#matchLegend");
+  if (leg) leg.style.display = (isConfirmed || isCalling) ? "inline-flex" : "none";
+
+  // Gather items to place
+  const items = [];
+  S.providers.forEach((p) => {
+    if (p.geo && typeof p.geo.la === "number" && typeof p.geo.ln === "number") {
+      items.push({ type: "prov", data: p, la: p.geo.la, ln: p.geo.ln, isMatched: p.id === activeProvId && (isConfirmed || isCalling) });
+    }
+  });
+  S.requests.forEach((r) => {
+    if (r.geo && typeof r.geo.la === "number" && typeof r.geo.ln === "number") {
+      items.push({ type: "cust", data: r, la: r.geo.la, ln: r.geo.ln, isMatched: cur && cur.id === r.id && (isConfirmed || isCalling) });
+    }
+  });
+
+  // Anti-collision offset: if items share the same or very close coordinates, nudge them apart so names NEVER overlap
+  for (let i = 0; i < items.length; i++) {
+    for (let j = i + 1; j < items.length; j++) {
+      const dLat = items[i].la - items[j].la;
+      const dLng = items[i].ln - items[j].ln;
+      const dist = Math.sqrt(dLat * dLat + dLng * dLng);
+      if (dist < 0.0022) { // within ~200 meters
+        // Gently offset along opposite directions
+        const offset = 0.0012;
+        if (items[i].type === "prov") {
+          items[i].la += offset;
+          items[i].ln -= offset;
+          items[j].la -= offset;
+          items[j].ln += offset;
+        } else {
+          items[i].la -= offset;
+          items[i].ln += offset;
+          items[j].la += offset;
+          items[j].ln -= offset;
+        }
+      }
+    }
+  }
+
+  // Draw connection route when matching or confirmed
+  let activeProvPos = null;
+  let activeCustPos = null;
+
+  items.forEach((item) => {
+    const isProv = item.type === "prov";
+    const d = item.data;
+    const isMatched = item.isMatched;
+
+    if (isProv && item.data.id === activeProvId) activeProvPos = [item.la, item.ln];
+    if (!isProv && cur && item.data.id === cur.id) activeCustPos = [item.la, item.ln];
+
+    // Marker pin
+    const pin = L.divIcon({
+      className: `map-pin ${isProv ? "prov" : "cust"} ${isMatched ? "matched" : ""}`,
+      iconSize: isMatched ? [16, 16] : [14, 14],
+      iconAnchor: isMatched ? [8, 8] : [7, 7],
+    });
+
+    const m = L.marker([item.la, item.ln], { icon: pin }).addTo(markersLayer);
+
+    // Anti-overlapping labels: Providers label goes TOP, Customer label goes BOTTOM
+    m.bindTooltip(
+      `<span class="map-label ${isProv ? "prov" : "cust"} ${isMatched ? "matched" : ""}">${esc(d.name)}</span>`,
+      {
+        permanent: true,
+        direction: isProv ? "top" : "bottom",
+        offset: isProv ? [0, -9] : [0, 9],
+        className: "custom-tooltip-wrapper",
+      },
+    );
+
+    // Click for details
+    m.bindPopup(`
+      <div style="font-size:12px;line-height:1.4">
+        <b>${esc(d.name)}</b> (${isProv ? "Provider" : "Customer"})<br/>
+        <b>Work:</b> ${esc(d.service)}<br/>
+        <b>Area:</b> ${esc(d.loc)}<br/>
+        ${isProv ? `<b>Exp:</b> ${d.years}y · <b>Status:</b> ${d.busy ? "Busy" : "Available"}` : `<b>Status:</b> ${d.status}`}
+      </div>
+    `);
+  });
+
+  // Draw line between provider and customer
+  if (activeProvPos && activeCustPos) {
+    const isSolid = isConfirmed;
+    L.polyline([activeProvPos, activeCustPos], {
+      color: isSolid ? "#0f9d8a" : "#ff9933",
+      weight: isSolid ? 3.5 : 2.5,
+      dashArray: isSolid ? null : "6 6",
+      opacity: 0.9,
+    }).addTo(routesLayer);
+
+    // Midline badge
+    const midLat = (activeProvPos[0] + activeCustPos[0]) / 2;
+    const midLng = (activeProvPos[1] + activeCustPos[1]) / 2;
+    const distText = c ? `${c.km} km` : "";
+    const badgeText = isConfirmed ? `✓ Matched · ${distText}` : `Calling · ${distText}`;
+
+    L.popup({
+      closeButton: false,
+      autoClose: false,
+      closeOnClick: false,
+      className: "midline-popup",
+    })
+      .setLatLng([midLat, midLng])
+      .setContent(`<span class="mid-badge">${badgeText}</span>`)
+      .addTo(routesLayer);
+  }
+
+  // Auto-fit bounds if we have points
+  if (items.length > 0) {
+    const bounds = items.map((it) => [it.la, it.ln]);
+    map.fitBounds(bounds, { padding: [35, 35], maxZoom: 15 });
+  }
+}
+
 function render() {
   $("#kp").textContent = S.providers.length;
   $("#kr").textContent = S.requests.length;
@@ -217,35 +388,12 @@ function render() {
     .reverse()
     .map((l) => `<div><b>${l.t.slice(11, 19)}</b> ${esc(l.msg)}</div>`)
     .join("");
-  let s =
-    '<svg viewBox="0 0 400 240" role="img" aria-label="Map of providers and requests"><rect width="400" height="240" rx="8" fill="none" stroke="currentColor" opacity=".15"/>';
-  S.locations.forEach((l) => {
-    const p = pt({ geo: l });
-    s += `<circle cx="${p.x}" cy="${p.y}" r="2.5" fill="currentColor" opacity=".35"/><text x="${p.x + 5}" y="${p.y + 3}" font-size="9" fill="currentColor" opacity=".55">${l.n}</text>`;
-  });
-  if (cur) {
-    const c = cur.candidates[Math.min(cur.cursor, cur.candidates.length - 1)],
-      pr = S.providers.find((p) => p.id == (cur.providerId || (c && c.providerId)));
-    if (pr) {
-      const a = pt(cur),
-        b = pt(pr);
-      s += `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="#ff9933" stroke-width="2" stroke-dasharray="5 4"/>`;
-    }
-  }
-  S.providers.forEach((p) => {
-    const q = pt(p);
-    s += `<circle cx="${q.x}" cy="${q.y}" r="6" fill="#0f9d8a"/><text x="${q.x + 8}" y="${q.y - 6}" font-size="10" font-weight="700" fill="#0f9d8a">${esc(p.name)}</text>`;
-  });
-  S.requests.forEach((r) => {
-    const q = pt(r);
-    s += `<rect x="${q.x - 6}" y="${q.y - 6}" width="12" height="12" fill="#ff9933"/><text x="${q.x + 8}" y="${q.y + 16}" font-size="10" font-weight="700" fill="#ff9933">${esc(r.name)}</text>`;
-  });
-  $("#map").innerHTML =
-    s +
-    '</svg><div class="mut" style="font-size:12px"><span style="color:#0f9d8a">●</span> provider &nbsp; <span style="color:#ff9933">■</span> customer &nbsp; dashed = current match</div>';
+
+  updateMap(cur);
 }
 $("#seed").onclick = () => api("/api/providers/seed", {});
 $("#rst").onclick = () => api("/api/reset", {}).then(() => location.reload());
+initMap();
 refresh();
 api("/api/config").then((c) => {
   const maps = c.googleMaps ? "Google Maps" : "key not set, demo areas only";

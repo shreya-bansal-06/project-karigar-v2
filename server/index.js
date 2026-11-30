@@ -1,14 +1,33 @@
 const express = require("express"),
+  fs = require("fs"),
   path = require("path");
+
+// Load local environment variables; .env.example is documentation, not configuration.
+function loadEnv() {
+  for (const file of [".env", ".env.local"]) {
+    const fullPath = path.join(__dirname, "..", file);
+    if (fs.existsSync(fullPath)) {
+      try {
+        const text = fs.readFileSync(fullPath, "utf8");
+        for (const line of text.split(/\r?\n/)) {
+          const trimmed = line.trim();
+          if (!trimmed || trimmed.startsWith("#")) continue;
+          const idx = trimmed.indexOf("=");
+          if (idx !== -1) {
+            const k = trimmed.slice(0, idx).trim();
+            const v = trimmed.slice(idx + 1).trim().replace(/^["']|["']$/g, "");
+            if (k && !(k in process.env)) process.env[k] = v;
+          }
+        }
+      } catch (e) {}
+    }
+  }
+}
+loadEnv();
+
 const store = require("./store"),
   { rank, geo, LOCS, MAX_KM } = require("./matching"),
-  { locate, isFresh } = require("./geocode");
-
-try {
-  process.loadEnvFile(); // reads .env when running with npm start
-} catch (e) {
-  /* no .env file */
-}
+  { locate, isFresh, getGoogleStatus } = require("./geocode");
 
 const app = express();
 app.use(express.json());
@@ -30,8 +49,7 @@ const log = (msg) => {
 const pub = ({ phone, point, ...o }) => (o.sharePhone ? { ...o, phone } : o);
 const view = () => {
   const { providers, requests, log } = store.db,
-    // The dashboard is not a Google map, so it plots only the built-in demo coordinates
-    forDashboard = ({ phone, point, ...o }) => ({ ...o, geo: geo(o.loc) });
+    forDashboard = ({ phone, ...o }) => ({ ...o, geo: o.point || geo(o.loc) });
   return {
     providers: providers.map(forDashboard),
     requests: requests.map(forDashboard),
@@ -51,6 +69,7 @@ const config = () => ({
   cloudStt: process.env.WISPR_API_KEY ? "configured" : "key not set",
   sttInUse: "browser (Web Speech API)",
   googleMaps: !!process.env.GOOGLE_MAPS_API_KEY,
+  googleMapsStatus: getGoogleStatus(),
 });
 const mobile = (v) => {
   const m = str(v).match(/^(?:\+91)?([6-9]\d{9})$/);
@@ -60,7 +79,10 @@ app.get("/api/config", (_, res) => res.json(config()));
 app.get("/api/health", (_, res) => res.json({ ok: true }));
 app.get("/api/state", (_, res) => res.json(view()));
 app.get("/api/geocode", async (req, res) =>
-  res.json({ found: !!(await locate(str(req.query.q))) }),
+  res.json({
+    found: !!(await locate(str(req.query.q))),
+    googleMapsStatus: getGoogleStatus(),
+  }),
 );
 app.get("/api/events", (req, res) => {
   res.set({
@@ -123,9 +145,9 @@ app.post("/api/providers/seed", async (_, res) => {
 // ---- Customer requests + matching state machine: Searching → Calling <provider> → Confirmed | Unmatched
 function callNext(r) {
   const c = r.candidates[r.cursor];
-  if (!c) {
+  if (!c || !Number.isFinite(c.km) || c.km > MAX_KM) {
     r.status = "Unmatched";
-    log(`No provider accepted ${r.id}`);
+    log(`No provider within ${MAX_KM} km accepted ${r.id}`);
     return emit("unmatched", { request: pub(r) });
   }
   r.status = "Calling " + c.name;
@@ -152,6 +174,7 @@ app.post("/api/requests", async (req, res) => {
     cursor: 0,
   };
   const point = await locate(r.loc);
+  r.point = point;
   // Look up providers again if their saved coordinates are missing or older than 30 days
   for (const p of store.db.providers)
     if (p.service === r.service && !isFresh(p.point)) p.point = await locate(p.loc);
@@ -175,6 +198,8 @@ app.post("/api/requests/:id/respond", (req, res) => {
   const c = r && r.candidates[r.cursor];
   if (!c || c.providerId !== providerId)
     return res.status(409).json({ error: "not the active candidate" });
+  if (accepted && (!Number.isFinite(c.km) || c.km > MAX_KM))
+    return res.status(400).json({ error: `Cannot accept job: distance of ${c.km} km exceeds maximum limit of ${MAX_KM} km` });
   const p = findProvider(providerId);
   if (accepted) {
     c.result = "Accepted";

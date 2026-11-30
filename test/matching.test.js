@@ -50,3 +50,17 @@ test("providers farther than 8 km or at unknown places are never matched", () =>
     ["inside"],
   );
 });
+test("the 8 km limit is enforced at the boundary", () => {
+  const origin = { la: 30.9, ln: 75.8 },
+    atDistance = (km) => ({
+      point: { la: origin.la + (km / 6371) * (180 / Math.PI), ln: origin.ln },
+    });
+  const r = rank({ service: "plumber", point: origin }, [
+    P("inside", "unknown", 1, atDistance(7.99)),
+    P("outside", "unknown", 1, atDistance(8.01)),
+  ]);
+  assert.deepEqual(
+    r.map((c) => c.p.id),
+    ["inside"],
+  );
+});
