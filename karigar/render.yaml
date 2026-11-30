@@ -1,0 +1,6 @@
+services:
+  - type: web
+    name: karigar
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
