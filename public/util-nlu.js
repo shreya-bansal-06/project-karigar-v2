@@ -6,23 +6,41 @@ const $ = (s) => document.querySelector(s),
       (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c],
     ),
   sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const SV = {
-  plumber: "plumb|प्लंब|प्लम्ब|ਪਲੰਬ|नलसाज|pipe|leak|नल|ਨਲਕਾ",
-  electrician: "electric|इलेक्ट|बिजली|ਇਲੈਕਟ|ਬਿਜਲੀ|bijli|wiring|switch",
-  carpenter: "carpent|बढ़ई|बढ़ाई|बढई|ਤਰਖਾਣ|furniture",
-  mechanic: "mechanic|मैकेनिक|ਮਕੈਨਿਕ|garage|bike|scooter",
-  painter: "paint|पेंट|ਪੇਂਟ",
+// Speech-to-text spells the same word in different ways, so normalise before matching
+const norm = (t) =>
+  t
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u093c\u0a3c\u200c\u200d]/g, "") // nukta, zero-width joiners
+    .replace(/\u0901/g, "\u0902") // Hindi chandrabindu -> bindi
+    .replace(/\u0a70/g, "\u0a02"); // Punjabi tippi -> bindi
+// Order matters: carpenter must come before painter, because "कारपेंटर" contains "पेंट"
+const TRADES = {
+  plumber: "plumb|प्लंब|प्लम्ब|ਪਲੰਬ|नलसाज",
+  electrician: "electric|इलेक्ट|ਇਲੈਕਟ",
+  carpenter:
+    "carpent|carpant|carpaint|karpent|car penter|barhai|badhai|tarkhan|कारपेंट|कार्पेंट|कारपेन्ट|कार्पेन्ट|कारपैंट|कार्पैंट|बढ़ई|बढ़ाई|ਕਾਰਪੇਂਟ|ਕਾਰਪੈਂਟ|ਕਾਰਪੇਨ੍ਟ|ਤਰਖਾਣ|ਤਰਖਾਨ|ਬਢ਼ਈ",
+  mechanic: "mechanic|mekanik|मैकेनिक|मकैनिक|मेकैनिक|मेकेनिक|ਮਕੈਨਿਕ|ਮਕੈਨਕ",
+  painter: "paint|पेंट|पेन्ट|ਪੇਂਟ",
+};
+// Used only when no trade name was spoken
+const PROBLEMS = {
+  plumber: "pipe|leak|नल|ਨਲਕਾ",
+  electrician: "बिजली|ਬਿਜਲੀ|bijli|wiring|switch",
+  carpenter: "furniture|wood work|lakdi|lakkad|फर्नीचर|लकड़ी|ਫਰਨੀਚਰ|ਲੱਕੜ",
+  mechanic: "garage|bike|scooter",
 };
 const detect = (t) => {
-  t = t.toLowerCase();
-  for (const k in SV) if (SV[k].split("|").some((w) => t.includes(w))) return k;
+  const s = norm(t);
+  for (const list of [TRADES, PROBLEMS])
+    for (const k in list) if (list[k].split("|").some((w) => s.includes(norm(w)))) return k;
   return null;
 };
 const tok = (t) => t.toLowerCase().split(/[\s,.!?।]+/),
   wordSet = (s) => new Set(s.split(" "));
-const NOS = wordSet("no nope nahi nahin nai na wrong नहीं नही ना ਨਹੀਂ ਨਹੀ ਨਾ"),
+const NOS = wordSet("no nope nahi nahin nai na wrong mat dont don't मत नहीं नही ना ਨਹੀਂ ਨਹੀ ਨਾ"),
   YES = wordSet(
-    "yes yeah yep ok okay sure correct right haan han haa ha theek thik ji confirm हाँ हां हा जी ठीक सही ਹਾਂ ਹਾ ਜੀ ਠੀਕ ਸਹੀ",
+    "yes yeah yep ok okay sure correct right haan han haa ha theek thik ji confirm हाँ हां हा जी ठीक सही बिल्कुल हांजी हाँजी haanji hanji bilkul ਹਾਂਜੀ ਬਿਲਕੁਲ ਹਾਂ ਹਾ ਜੀ ਠੀਕ ਸਹੀ",
   ),
   NOW = wordSet("now abhi urgent jaldi asap अभी जल्दी ਹੁਣ ਹੁਣੇ"),
   TOM = wordSet("tomorrow kal कल ਕੱਲ ਕੱਲ੍ਹ"),
@@ -69,10 +87,35 @@ const cleanName = (t) => {
 const cleanLoc = (t) =>
   t
     .replace(
-      /\b(i|work|live|in|at|near|mein|me|hoon|hun|ke|paas|the|area|is|my|location|locality)\b|में|मैं|हूँ|हूं|काम|करता|ਵਿੱਚ|ਮੈਂ|ਕੰਮ/gi,
+      /\b(i|work|live|stay|in|at|near|mein|me|hoon|hun|ke|paas|the|area|is|my|location|locality|house|ghar|mera|meri|mere|place|address)\b|रहता|रहती|रहते|ਰਹਿੰਦਾ|ਰਹਿੰਦੀ|में|मैं|हूँ|हूं|काम|करता|ਵਿੱਚ|ਮੈਂ|ਕੰਮ|ਘਰ|ਮੇਰਾ|ਮੇਰੀ|ਮੇਰੇ|ਪਾਸ|ਨੇੜੇ|पास/gi,
       " ",
     )
     .replace(/\s+/g, " ")
     .trim() || null;
-const fakePhone = () =>
-  "+91 9" + ((1000 + Math.random() * 8999) | 0) + " " + ((10000 + Math.random() * 89999) | 0);
+// Phone numbers arrive as digits, as words ("nine eight...") or mixed, e.g. "double five"
+const DIGITS = {};
+"zero oh शून्य जीरो ਸਿਫਰ ਜੀਰੋ|one ek एक ਇੱਕ ਇਕ|two do दो ਦੋ|three teen तीन ਤਿੰਨ|four char chaar चार ਚਾਰ|five paanch panch पांच पाँच ਪੰਜ|six chhe chhah छह छः छे ਛੇ|seven saat सात ਸੱਤ|eight aath आठ ਅੱਠ|nine nau नौ ਨੌਂ ਨੌ"
+  .split("|")
+  .forEach((g, i) => g.split(" ").forEach((w) => (DIGITS[norm(w)] = String(i))));
+const REPEAT = {};
+"double डबल ਡਬਲ".split(" ").forEach((w) => (REPEAT[norm(w)] = 2));
+"triple ट्रिपल ਟ੍ਰਿਪਲ".split(" ").forEach((w) => (REPEAT[norm(w)] = 3));
+const parsePhone = (t) => {
+  const s = norm(t)
+    .replace(/[०-९]/g, (c) => c.charCodeAt(0) - 2406)
+    .replace(/[੦-੯]/g, (c) => c.charCodeAt(0) - 2662);
+  let n = "",
+    times = 1;
+  for (const w of s.split(/[\s,.!?।()+-]+/)) {
+    const d = /^\d+$/.test(w) ? w : DIGITS[w];
+    if (d) {
+      n += d[0].repeat(times) + d.slice(1);
+      times = 1;
+    } else if (REPEAT[w]) times = REPEAT[w];
+  }
+  if (n.length === 12 && n.startsWith("91")) n = n.slice(2);
+  if (n.length === 11 && n.startsWith("0")) n = n.slice(1);
+  return /^[6-9]\d{9}$/.test(n) ? "+91" + n : null;
+};
+// Read a number digit by digit, otherwise speech synthesis says it as one huge figure
+const spokenPhone = (p) => p.slice(-10).split("").join(" ");

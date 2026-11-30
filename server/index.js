@@ -1,7 +1,33 @@
 const express = require("express"),
+  fs = require("fs"),
   path = require("path");
+
+// Load local environment variables; .env.example is documentation, not configuration.
+function loadEnv() {
+  for (const file of [".env", ".env.local"]) {
+    const fullPath = path.join(__dirname, "..", file);
+    if (fs.existsSync(fullPath)) {
+      try {
+        const text = fs.readFileSync(fullPath, "utf8");
+        for (const line of text.split(/\r?\n/)) {
+          const trimmed = line.trim();
+          if (!trimmed || trimmed.startsWith("#")) continue;
+          const idx = trimmed.indexOf("=");
+          if (idx !== -1) {
+            const k = trimmed.slice(0, idx).trim();
+            const v = trimmed.slice(idx + 1).trim().replace(/^["']|["']$/g, "");
+            if (k && !(k in process.env)) process.env[k] = v;
+          }
+        }
+      } catch (e) {}
+    }
+  }
+}
+loadEnv();
+
 const store = require("./store"),
-  { rank, geo, LOCS } = require("./matching");
+  { rank, geo, LOCS, MAX_KM } = require("./matching"),
+  { locate, isFresh, getGoogleStatus } = require("./geocode");
 
 const app = express();
 app.use(express.json());
@@ -19,12 +45,14 @@ const log = (msg) => {
   store.save();
   emit("state");
 };
+// A phone number leaves the server only if its owner agreed. Stored coordinates never leave it.
+const pub = ({ phone, point, ...o }) => (o.sharePhone ? { ...o, phone } : o);
 const view = () => {
   const { providers, requests, log } = store.db,
-    withGeo = (o) => ({ ...o, geo: geo(o.loc) });
+    forDashboard = ({ phone, ...o }) => ({ ...o, geo: o.point || geo(o.loc) });
   return {
-    providers: providers.map(withGeo),
-    requests: requests.map(withGeo),
+    providers: providers.map(forDashboard),
+    requests: requests.map(forDashboard),
     log: log.slice(-60),
     locations: LOCS,
   };
@@ -40,10 +68,22 @@ const str = (v) =>
 const config = () => ({
   cloudStt: process.env.WISPR_API_KEY ? "configured" : "key not set",
   sttInUse: "browser (Web Speech API)",
+  googleMaps: !!process.env.GOOGLE_MAPS_API_KEY,
+  googleMapsStatus: getGoogleStatus(),
 });
+const mobile = (v) => {
+  const m = str(v).match(/^(?:\+91)?([6-9]\d{9})$/);
+  return m ? "+91" + m[1] : null;
+};
 app.get("/api/config", (_, res) => res.json(config()));
 app.get("/api/health", (_, res) => res.json({ ok: true }));
 app.get("/api/state", (_, res) => res.json(view()));
+app.get("/api/geocode", async (req, res) =>
+  res.json({
+    found: !!(await locate(str(req.query.q))),
+    googleMapsStatus: getGoogleStatus(),
+  }),
+);
 app.get("/api/events", (req, res) => {
   res.set({
     "Content-Type": "text/event-stream",
@@ -56,7 +96,7 @@ app.get("/api/events", (req, res) => {
 });
 
 // ---- Provider registration (created by the voice agent)
-function addProvider(b) {
+async function addProvider(b) {
   const p = {
     id: store.id("P"),
     name: str(b.name),
@@ -65,57 +105,61 @@ function addProvider(b) {
     loc: str(b.loc),
     avail: str(b.avail) || "Today",
     lang: ["en", "hi", "pa"].includes(b.lang) ? b.lang : "en",
-    phone: str(b.phone),
+    phone: mobile(b.phone),
+    sharePhone: b.sharePhone === true,
     busy: false,
   };
+  p.point = await locate(p.loc);
   store.db.providers.push(p);
   log(
-    `Provider registered by voice: ${p.name}, ${p.service}, ${p.years}y, "${p.loc}" → ${geo(p.loc) ? "mapped to " + geo(p.loc).n : "unmapped"}`,
+    `Provider registered by voice: ${p.name}, ${p.service}, ${p.years}y, "${p.loc}" → ${p.point ? "mapped to " + p.point.n : "unmapped, will not be matched"}`,
   );
   return p;
 }
-app.post("/api/providers", (req, res) => {
+app.post("/api/providers", async (req, res) => {
   const b = req.body || {};
-  if (!str(b.name) || !str(b.service) || !str(b.loc))
-    return res.status(400).json({ error: "name, service and loc are required" });
-  res.status(201).json(addProvider(b));
+  if (!str(b.name) || !str(b.service) || !str(b.loc) || !mobile(b.phone))
+    return res.status(400).json({ error: "name, service, loc and a 10 digit phone are required" });
+  res.status(201).json(pub(await addProvider(b)));
 });
-app.post("/api/providers/seed", (_, res) => {
-  [
+app.post("/api/providers/seed", async (_, res) => {
+  const samples = [
     ["Ramesh", "plumber", 8, "Model Town", "hi"],
     ["Gurpreet", "plumber", 12, "Sarabha Nagar", "pa"],
     ["Sunil", "plumber", 5, "BRS Nagar", "hi"],
     ["Manjeet", "electrician", 10, "Civil Lines", "pa"],
-  ].forEach(([name, service, years, loc, lang]) =>
-    addProvider({
+  ];
+  for (const [name, service, years, loc, lang] of samples)
+    await addProvider({
       name,
       service,
       years,
       loc,
       lang,
-      phone:
-        "+91 9" + ((1000 + Math.random() * 8999) | 0) + " " + ((10000 + Math.random() * 89999) | 0),
-    }),
-  );
+      phone: "+919" + Math.floor(100000000 + Math.random() * 899999999),
+      sharePhone: true,
+    });
   res.json({ ok: true });
 });
 
 // ---- Customer requests + matching state machine: Searching → Calling <provider> → Confirmed | Unmatched
 function callNext(r) {
   const c = r.candidates[r.cursor];
-  if (!c) {
+  if (!c || !Number.isFinite(c.km) || c.km > MAX_KM) {
     r.status = "Unmatched";
-    log(`No provider accepted ${r.id}`);
-    return emit("unmatched", { request: r });
+    log(`No provider within ${MAX_KM} km accepted ${r.id}`);
+    return emit("unmatched", { request: pub(r) });
   }
   r.status = "Calling " + c.name;
   log(`Calling ${c.name} · ${c.km} km · score ${c.score}`);
-  emit("incoming", { providerId: c.providerId, request: r });
+  emit("incoming", { providerId: c.providerId, request: pub(r) });
 }
-app.post("/api/requests", (req, res) => {
+app.post("/api/requests", async (req, res) => {
   const b = req.body || {};
-  if (!["service", "loc", "name", "problem", "when"].every((k) => str(b[k])))
-    return res.status(400).json({ error: "service, loc, name, problem and when are required" });
+  if (!["service", "loc", "name", "problem", "when"].every((k) => str(b[k])) || !mobile(b.phone))
+    return res
+      .status(400)
+      .json({ error: "service, loc, name, problem, when and a 10 digit phone are required" });
   const r = {
     id: store.id("KR-"),
     service: str(b.service).toLowerCase(),
@@ -123,24 +167,29 @@ app.post("/api/requests", (req, res) => {
     loc: str(b.loc),
     when: str(b.when),
     name: str(b.name),
-    phone: str(b.phone),
+    phone: mobile(b.phone),
+    sharePhone: b.sharePhone === true,
     lang: ["en", "hi", "pa"].includes(b.lang) ? b.lang : "en",
     status: "Searching",
     cursor: 0,
   };
-  r.candidates = rank(r, store.db.providers).map((c) => ({
+  const point = await locate(r.loc);
+  r.point = point;
+  // Look up providers again if their saved coordinates are missing or older than 30 days
+  for (const p of store.db.providers)
+    if (p.service === r.service && !isFresh(p.point)) p.point = await locate(p.loc);
+  r.candidates = (point ? rank({ ...r, point }, store.db.providers) : []).map((c) => ({
     providerId: c.p.id,
     name: c.p.name,
     km: c.d,
     score: c.s,
-    known: c.known,
     result: null,
   }));
   store.db.requests.push(r);
   log(
-    `Request ${r.id} created by voice: ${r.service} at "${r.loc}", ${r.when}. ${r.candidates.length} eligible provider(s).`,
+    `Request ${r.id} created by voice: ${r.service} at "${r.loc}", ${r.when}. ${r.candidates.length} eligible provider(s) within ${MAX_KM} km.`,
   );
-  res.status(201).json(r);
+  res.status(201).json(pub(r));
   setTimeout(() => callNext(r), 1500);
 });
 app.post("/api/requests/:id/respond", (req, res) => {
@@ -149,6 +198,8 @@ app.post("/api/requests/:id/respond", (req, res) => {
   const c = r && r.candidates[r.cursor];
   if (!c || c.providerId !== providerId)
     return res.status(409).json({ error: "not the active candidate" });
+  if (accepted && (!Number.isFinite(c.km) || c.km > MAX_KM))
+    return res.status(400).json({ error: `Cannot accept job: distance of ${c.km} km exceeds maximum limit of ${MAX_KM} km` });
   const p = findProvider(providerId);
   if (accepted) {
     c.result = "Accepted";
@@ -157,7 +208,7 @@ app.post("/api/requests/:id/respond", (req, res) => {
     r.providerId = p.id;
     r.provider = p.name;
     log(`${p.name} accepted ${r.id}. Calling customer ${r.name}.`);
-    emit("confirmed", { request: r, provider: p });
+    emit("confirmed", { request: pub(r), provider: pub(p) });
   } else {
     c.result = reason || "Declined";
     log(`${p.name}: ${c.result}`);

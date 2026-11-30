@@ -38,3 +38,29 @@ test("busy, unavailable and wrong-trade providers are excluded", () => {
   ];
   assert.equal(rank({ service: "plumber", loc: "Dugri" }, ps).length, 0);
 });
+test("providers farther than 8 km or at unknown places are never matched", () => {
+  const at = (la) => ({ point: { la, ln: 75.8 } });
+  const r = rank({ service: "plumber", loc: "x", ...at(30.9) }, [
+    P("inside", "a", 1, at(30.97)), // about 7.8 km
+    P("outside", "b", 15, at(30.974)), // about 8.2 km
+    P("unknown", "x", 15),
+  ]);
+  assert.deepEqual(
+    r.map((c) => c.p.id),
+    ["inside"],
+  );
+});
+test("the 8 km limit is enforced at the boundary", () => {
+  const origin = { la: 30.9, ln: 75.8 },
+    atDistance = (km) => ({
+      point: { la: origin.la + (km / 6371) * (180 / Math.PI), ln: origin.ln },
+    });
+  const r = rank({ service: "plumber", point: origin }, [
+    P("inside", "unknown", 1, atDistance(7.99)),
+    P("outside", "unknown", 1, atDistance(8.01)),
+  ]);
+  assert.deepEqual(
+    r.map((c) => c.p.id),
+    ["inside"],
+  );
+});

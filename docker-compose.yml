@@ -7,6 +7,8 @@ services:
       PORT: "3000"
       # Optional. The app starts and shows its main screen without any key.
       WISPR_API_KEY: ${WISPR_API_KEY:-}
+      GOOGLE_MAPS_API_KEY: ${GOOGLE_MAPS_API_KEY:-}
+      SERVICE_CITY: ${SERVICE_CITY:-Ludhiana, Punjab, India}
     volumes:
       - karigar-data:/app/data
     restart: unless-stopped
