@@ -98,6 +98,7 @@ h2 {
   border-radius: 42px;
   padding: 10px;
   position: relative;
+  overflow: hidden; /* keep the in-phone notification inside the phone frame */
   box-shadow: 0 14px 34px #0005;
 }
 .scr {
@@ -341,11 +342,14 @@ h2 {
   border-radius: 14px;
   padding: 10px 12px;
   font-size: 13px;
-  transition: top 0.4s;
+  transition: top 0.4s, opacity 0.4s;
+  opacity: 0;
+  pointer-events: none;
   box-shadow: 0 6px 20px #0006;
 }
 .toast.on {
   top: 40px;
+  opacity: 1;
 }
 .c {
   background: var(--card);
