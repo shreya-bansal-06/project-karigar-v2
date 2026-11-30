@@ -66,10 +66,10 @@ const str = (v) =>
 
 // Optional cloud speech-to-text key. The app works without it (browser speech is used) and reports "key not set".
 const config = () => ({
-  cloudStt: process.env.WISPR_API_KEY ? "configured" : "key not set",
+  cloudStt: process.env.WISPR_API_KEY && process.env.WISPR_API_KEY !== "your_key_here" ? "configured" : "key not set",
   sttInUse: "browser (Web Speech API)",
-  googleMaps: !!process.env.GOOGLE_MAPS_API_KEY,
-  googleMapsStatus: getGoogleStatus(),
+  googleMaps: !!(process.env.GOOGLE_MAPS_API_KEY && process.env.GOOGLE_MAPS_API_KEY !== "your_key_here"),
+  googleMapsStatus: typeof getGoogleStatus === "function" ? getGoogleStatus() : undefined,
 });
 const mobile = (v) => {
   const m = str(v).match(/^(?:\+91)?([6-9]\d{9})$/);
